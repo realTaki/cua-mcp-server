@@ -1,0 +1,14 @@
+[Unit]
+Description=cua-mcp-server: cua daemon (Spaces client, holds registered Spaces)
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=DO_NOT_TRACK=1
+Environment=CUA_TELEMETRY=0
+ExecStart=%h/.local/bin/cua daemon start --foreground
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

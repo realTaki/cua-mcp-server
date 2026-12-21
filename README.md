@@ -1,0 +1,59 @@
+# cua-mcp-server
+
+给 Claude（claude.ai 自定义连接器，例如 Claude Duet）的远程 MCP 入口，能在两台 Oracle 上跑命令、读写文件、操作桌面。
+全部用现成的开源组件拼起来，本仓库只有配置、systemd 单元和脚本，服务直接从这份检出运行（/srv/cua-mcp-example）。
+
+## 结构
+
+```
+claude.ai ──HTTPS──▶ Tailscale Funnel（443 入口 / 8443 登录回调）
+                        │
+                        ▼
+              Pomerium 127.0.0.1:18443   ← MCP 的 OAuth 2.1（动态注册/CIMD），上游 GitHub 登录，只放行 example-operator
+                        │
+                        ▼
+              mcp-proxy 127.0.0.1:18600  ← 把 stdio MCP 转成 Streamable HTTP（/mcp）
+                        │
+                        ▼
+              cua daemon mcp（stdio）     ← cua Spaces 客户端，已注册两台：
+                 ├─ example-gateway  direct 192.0.2.10:3211
+                 └─ example-worker  direct 192.0.2.20:3211
+```
+
+两台都跑了 `cua host setup --direct <tailnet IP>:3211 --share desktop`：共享本机桌面、shell、文件，只在 tailnet 上提供，不经 cua.ai 中继、不用 cua.ai 账号、不计远程时长。它装的 `cua-spacesd-host.service`（用户单元）由 cua 自己管理，不在本仓库。
+
+| 组件 | 版本 | 位置 |
+|---|---|---|
+| cua Spaces（deb） | 0.43.0（cua CLI 0.32.0，cua-spacesd 0.20.0） | /opt/Cua Spaces，CLI 链接 ~/.local/bin/cua |
+| mcp-proxy（sparfenyuk） | 0.15.2 | `uv tool`，~/.local/bin/mcp-proxy |
+| Pomerium | 0.34.4 | ~/.local/opt/pomerium-0.34.4，链接 ~/.local/bin/pomerium |
+
+systemd 用户单元（已开 linger），本仓库 `systemd/` 里，用 `systemctl --user link` 链进去：`cua-mcp-daemon` → `cua-mcp-proxy` → `cua-mcp-pomerium`。
+
+## 连接器
+
+- 地址：`https://mcp.example.net/mcp`
+- 登录：GitHub OAuth App「cua-mcp-server」，回调 `https://mcp.example.net:8443/oauth2/callback`
+- 只放行 GitHub 用户 `example-operator`（`config/pomerium.yaml` 的 policy）。
+
+## 密钥（不进仓库）
+
+`~/.config/cua-mcp-server/`（目录 700，文件 600）：`github-client-id`、`github-client-secret`、`pomerium.env`（`IDP_CLIENT_ID=`）、`cookie-secret`、`shared-secret`。
+cua 直连 token：两台各自 `~/.cua/host/env-token`；phx 上注册 Space 时 cua 把它存在自己的 600 文件里。
+
+## 常用操作
+
+```
+scripts/install.sh          # 链接并启动三个 systemd 单元（可重复执行）
+scripts/funnel.sh on|off    # 开/关公网入口（off 即全部断开）
+systemctl --user restart cua-mcp-pomerium
+journalctl --user -u cua-mcp-pomerium -f
+```
+
+## 给其他 agent 加入口
+
+- **同一入口给别人用**：在 `config/pomerium.yaml` 的 policy 里加 GitHub 用户名（`claim/preferred_username`），合进 main 后 `systemctl --user restart cua-mcp-pomerium`。
+- **加一台机器**：新机器上 `cua host setup --direct <它的 tailnet IP>:3211 --share desktop`；phx 上 `CUA_ENV_TOKEN=<那台的 env-token> cua spaces add <IP>:3211 --name <名字>`，再 `systemctl --user restart cua-mcp-proxy`。
+- **本机 agent 直接用**（不走公网）：`claude mcp add cua -- cua daemon mcp`。
+
+改动直接合进 main，不留分支。

@@ -1,0 +1,14 @@
+[Unit]
+Description=cua-mcp-server: Pomerium (OAuth for MCP, GitHub login)
+Requires=cua-mcp-proxy.service
+After=cua-mcp-proxy.service
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/cua-mcp-server/pomerium.env
+ExecStart=%h/.local/bin/pomerium --config /srv/cua-mcp-example/config/pomerium.yaml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
