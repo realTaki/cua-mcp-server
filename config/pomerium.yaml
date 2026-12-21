@@ -19,6 +19,11 @@ shared_secret_file: /home/cua-example/.config/cua-mcp-server/shared-secret
 databroker_storage_type: file
 databroker_storage_connection_string: file:///home/cua-example/.local/state/cua-mcp-server/pomerium-databroker
 
+# 会话时长 = 发给 claude.ai 的访问令牌时长（默认 14h）。GitHub OAuth App 不给刷新令牌，
+# Pomerium 的 MCP 刷新要靠上游刷新令牌才能续，所以到期就只能重新授权。
+# 设成一年（和 Pomerium 自己的 MCP 刷新令牌一样长）。要提前作废：删 databroker 目录或换 shared-secret。
+cookie_expire: 8760h
+
 runtime_flags:
   mcp_dynamic_client_registration: true   # claude.ai 用动态注册接入
 
