@@ -37,6 +37,7 @@ systemd 用户单元（已开 linger，全部 enable 开机自启），本仓库
 - **令牌时长**：`cookie_expire: 8760h`。GitHub OAuth App 不给刷新令牌，Pomerium 的 MCP 刷新续不了期，所以访问令牌时长就是重连周期，默认 14h，现在一年。
 - `cookie-secret`、`shared-secret` 固定在密钥目录；签名密钥按官方默认从 shared secret 派生，也固定。
 - **开机自启**：四个用户单元都 enable 在 `default.target`，linger 已开，开机不用登录就起。顺序：`cua-mcp-tailscaled`、`cua-mcp-daemon` → `cua-mcp-proxy`（Requires daemon）→ `cua-mcp-pomerium`（After proxy 和 tailscaled，用 Wants，proxy 重启不连带它）。全部 `Restart=always`。
+- **Space 等桌面**：`systemd/cua-spacesd-host.service.d/wait-display.conf`（链接进 `~/.config/systemd/user/cua-spacesd-host.service.d/`），开机时先等 :1 桌面起来再启动 cua-spacesd，否则它没有桌面能力。示例主机那份是直接写的同内容文件。
 - **请求大小**：MCP 路由 `max_request_bytes` 设为 16 MiB（默认 4 KiB 会让长命令、上传 413）。
 - 验证：`systemctl --user restart cua-mcp-pomerium` 后连接器照常能用。
 
