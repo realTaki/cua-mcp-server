@@ -8,9 +8,9 @@ Layer 2: every other cua tool, folded behind two tools from FastMCP's BM25 searc
 `find_more_tools(query)` and `call_more_tool(name, arguments_json)`.
 
 Backend: the existing mcp-proxy (`cua daemon mcp` over HTTP on 127.0.0.1:18600). This serves
-streamable HTTP on 127.0.0.1:18601/mcp; Pomerium's /mcp route points here.
+stateless streamable HTTP on 127.0.0.1:18601/mcp; Pomerium's /mcp route points here.
 """
-import copy, json, os, subprocess
+import copy, json, os, shlex, subprocess
 from typing import Annotated, Any
 
 from fastmcp import FastMCP, Context
@@ -32,8 +32,9 @@ LAYER1 = [
     "computer_get_screen_size", "computer_window_list", "computer_window_focus", "computer_launch",
     "computer_get_accessibility_tree", "computer_accessibility_act",
     "computer_clipboard_get", "computer_clipboard_set",
-    # browser
-    "sandbox_open_browser",
+    # browser: the shared Chromium on the Space's desktop (sandbox_open_browser needs a root-owned
+    # non-snap Chromium, which these arm64 Ubuntu machines do not have; it stays in layer 2)
+    "open_url",
 ]
 
 CATEGORIES = """Categories (search by these words):
@@ -173,10 +174,30 @@ def file_link(
     return r.stdout
 
 
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True})
+async def open_url(
+    space: Annotated[str, "example-gateway or example-worker"],
+    url: Annotated[str, "http:// or https:// address to open"],
+    ctx: Context = None,  # type: ignore[assignment]
+) -> str:
+    """Open a web page in the Space's shared Chromium on its desktop, as a new tab (one browser per machine).
+
+    Then use computer_screenshot / computer_click / computer_type on that window."""
+    if not url.startswith(("http://", "https://")) or any(c in url for c in "\n\r"):
+        raise ValueError("url must start with http:// or https://")
+    cmd = f"setsid -f /snap/bin/chromium {shlex.quote(url)} >/dev/null 2>&1; sleep 3; echo opened"
+    r = await ctx.fastmcp.call_tool("space_bash", {"space": space, "command": cmd, "timeout": 30})
+    return " ".join(getattr(c, "text", "") for c in r.content).strip()
+
+
 mcp.add_transform(TwoLayers(max_results=12, always_visible=LAYER1,
                             search_tool_name="find_more_tools", call_tool_name="call_more_tool"))
 mcp.add_transform(GeminiSafeSchemas())
 
 if __name__ == "__main__":
     mcp.run(transport="http", host="127.0.0.1", port=int(os.environ.get("CUA_GATEWAY_PORT", "18601")),
-            path="/mcp", show_banner=False)
+            path="/mcp", show_banner=False,
+            # Stateless: no Mcp-Session-Id to lose. Gemini kept sending session IDs the server no longer
+            # knew (404), then retried without its token (401) and reported "session terminated".
+            # Nothing here needs server-to-client streams, and the backend client is per request anyway.
+            stateless_http=True)
