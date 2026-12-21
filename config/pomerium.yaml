@@ -24,6 +24,9 @@ databroker_storage_connection_string: file:///home/cua-example/.local/state/cua-
 # 设成一年（和 Pomerium 自己的 MCP 刷新令牌一样长）。要提前作废：删 databroker 目录或换 shared-secret。
 cookie_expire: 8760h
 
+# 读完整个请求（含请求体）的时限，默认 30s，上传大文件会被 408。传文件上限 250 MB，给 30 分钟。
+timeout_read: 30m
+
 runtime_flags:
   mcp_dynamic_client_registration: true   # claude.ai 用动态注册接入
 

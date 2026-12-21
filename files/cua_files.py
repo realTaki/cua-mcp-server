@@ -19,7 +19,7 @@ BASE_URL = "https://mcp.example.net/f/"
 LOCAL_SPACE = "example-gateway"
 CUA = os.path.expanduser("~/.local/bin/cua")
 MAX_TTL, DEFAULT_TTL = 3600, 600
-MAX_BYTES = 4 * 1024**3
+MAX_BYTES = 250 * 1024**2  # 单个上传上限 250 MB（MiB）
 CHUNK = 1024 * 1024
 
 
@@ -151,7 +151,7 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.reply(411, "Content-Length required (use curl --upload-file)")
         n = int(n)
         if n > MAX_BYTES:
-            return self.reply(413, "too large")
+            return self.reply(413, f"file too large: {n / 1024**2:.1f} MB, limit is {MAX_BYTES // 1024**2} MB per upload; the link was not used")
         rec = take(self.token())
         if not rec or rec["op"] != "upload":
             return self.reply(404, "link not valid (unknown, used or expired)")
@@ -176,7 +176,8 @@ class H(http.server.BaseHTTPRequestHandler):
             self.reply(201, f"stored {n} bytes at {rec['space']}:{dst}")
         except Exception as e:
             log(f"upload failed {rec['space']}:{rec['path']}: {e}")
-            self.reply(500, "upload failed")
+            try: self.reply(500, "upload failed")
+            except Exception: pass  # client already gone
         finally:
             if tmp and os.path.exists(tmp): os.unlink(tmp)
 

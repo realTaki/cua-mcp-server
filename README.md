@@ -92,8 +92,9 @@ cua-files mint download --space example-gateway --path /srv/cua-transfer/x/repor
 
 - **链接本身就是凭证**：256 位随机令牌，只存哈希；只能用一次，默认 10 分钟、最长 1 小时过期；绑定一个操作、一台 Space、一个绝对路径。已存在的文件默认不覆盖。
 - 能要链接的前提是已经能在 phx 上跑命令，所以没有扩大权限。`/f/` 这条 Pomerium 路由不要 GitHub 登录，别的路径照旧。
-- 收发服务是 `files/cua_files.py`（只用 Python 标准库），`cua-mcp-files.service` 跑在 127.0.0.1:18700。phx 上直接读写；其他 Space 用 `cua sandbox cp` 经 Space 转过去。令牌和中转文件在 `~/.local/state/cua-mcp-server/files/`（700），单个文件上限 4 GiB。
+- 收发服务是 `files/cua_files.py`（只用 Python 标准库），`cua-mcp-files.service` 跑在 127.0.0.1:18700。phx 上直接读写；其他 Space 用 `cua sandbox cp` 经 Space 转过去。令牌和中转文件在 `~/.local/state/cua-mcp-server/files/`（700），单个上传上限 250 MB（超过直接 413，链接不作废）。
 - 现成组件（rclone serve、copyparty）都没有"一次性、绑定路径、短期"的上传链接，所以这段胶水自己写，收发本身也就几十行。
+- Pomerium 的 `timeout_read` 设为 30 分钟（默认 30 秒会把大文件上传 408 掉）。经 Funnel 实测上传约 2.7 MB/s，245 MB 大约 90 秒。
 - 访问日志里的路径带令牌，令牌用过即废，所以影响不大。
 
 ## Funnel 偶发 Bad Gateway
