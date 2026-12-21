@@ -68,3 +68,13 @@ journalctl --user -u cua-mcp-pomerium -f
 - **本机 agent 直接用**（不走公网）：`claude mcp add cua -- cua daemon mcp`。
 
 改动直接合进 main，不留分支。
+
+## 每台机器的形态（2026-12-21 起）
+
+每台一个桌面（`desktop-vnc`，:1）、一个浏览器（snap Chromium）、一个 Space（`cua-spacesd-host`，自带 driver）。大家都通过 Space 操作桌面。
+
+- 独立的 `cua-driver.service` 和只为它服务的 `oracle-cua-maintenance.timer` 两台都已 `disable --now`（单元文件还在，要恢复就 `enable --now`）。
+- 例外（工具本身不支持外接 Space，不改）：
+  - OpenBot（示例主机）按设计自带两块虚拟屏（Xvfb :99/:100）和内置 driver，只能换 driver 二进制，不能接外部桌面或 Space；改它要动 /opt 里会被更新覆盖的脚本。
+  - Hermes 的 computer_use 只有 cua-driver 后端，用到时临时起一个 `cua-driver mcp`，操作的是同一个 :1 桌面，用完就退。
+  - ChatGPT（Dot / Dot-B）、Grok 是桌面应用，自带的应用内浏览器拆不掉；Codex 的 chrome 后端要在 Chromium 里装它的扩展和本地消息宿主，snap 版 Chromium 不好接，暂不改。
