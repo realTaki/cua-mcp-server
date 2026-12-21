@@ -6,7 +6,7 @@
 ## 结构
 
 ```
-claude.ai ──HTTPS──▶ Tailscale Funnel（443 入口 / 8443 登录回调）
+claude.ai ──HTTPS──▶ Tailscale Funnel，独立节点 cua（443 入口 / 8443 登录回调）
                         │
                         ▼
               Pomerium 127.0.0.1:18443   ← MCP 的 OAuth 2.1（动态注册/CIMD），上游 GitHub 登录，只放行 example-operator
@@ -28,7 +28,7 @@ claude.ai ──HTTPS──▶ Tailscale Funnel（443 入口 / 8443 登录回调
 | mcp-proxy（sparfenyuk） | 0.15.2 | `uv tool`，~/.local/bin/mcp-proxy |
 | Pomerium | 0.34.4 | ~/.local/opt/pomerium-0.34.4，链接 ~/.local/bin/pomerium |
 
-systemd 用户单元（已开 linger），本仓库 `systemd/` 里，用 `systemctl --user link` 链进去：`cua-mcp-daemon` → `cua-mcp-proxy` → `cua-mcp-pomerium`。
+systemd 用户单元（已开 linger，全部 enable 开机自启），本仓库 `systemd/` 里，用 `systemctl --user link` 链进去：`cua-mcp-tailscaled`（第二个 tailscaled，用户态，节点名 cua，state 在 ~/.local/state/cua-mcp-server/tailscale，只负责公网入口）、`cua-mcp-daemon` → `cua-mcp-proxy` → `cua-mcp-pomerium`。Funnel 配置存在 cua 节点的 state 里，重启后自动恢复。example-gateway 本身的系统 tailscaled 不开 Funnel。
 
 ## 连接器
 

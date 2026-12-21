@@ -9,9 +9,9 @@ for f in cookie-secret shared-secret; do
   [ -s "$C/$f" ] || (umask 077; head -c 32 /dev/urandom | base64 | tr -d "\n" > "$C/$f")
 done
 [ -s "$C/pomerium.env" ] || (umask 077; printf 'IDP_CLIENT_ID=%s\n' "$(cat "$C/github-client-id")" > "$C/pomerium.env")
-for u in cua-mcp-daemon cua-mcp-proxy cua-mcp-pomerium; do
+for u in cua-mcp-tailscaled cua-mcp-daemon cua-mcp-proxy cua-mcp-pomerium; do
   systemctl --user link "$R/systemd/$u.service" >/dev/null
 done
 systemctl --user daemon-reload
-systemctl --user enable --now cua-mcp-daemon cua-mcp-proxy cua-mcp-pomerium
-systemctl --user --no-pager status cua-mcp-daemon cua-mcp-proxy cua-mcp-pomerium | grep -E "●|Active:"
+systemctl --user enable --now cua-mcp-tailscaled cua-mcp-daemon cua-mcp-proxy cua-mcp-pomerium
+systemctl --user --no-pager status cua-mcp-tailscaled cua-mcp-daemon cua-mcp-proxy cua-mcp-pomerium | grep -E "●|Active:"

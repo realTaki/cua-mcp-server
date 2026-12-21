@@ -1,0 +1,12 @@
+[Unit]
+Description=cua-mcp-server: second tailscaled (node "cua", userspace) that serves the public Funnel entry
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/tailscaled --tun=userspace-networking --port=0 --statedir=%h/.local/state/cua-mcp-server/tailscale --socket=%t/cua-tailscaled.sock
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
