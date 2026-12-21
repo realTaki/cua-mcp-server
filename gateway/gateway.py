@@ -10,18 +10,23 @@ Layer 2: every other cua tool, folded behind two tools from FastMCP's BM25 searc
 Backend: the existing mcp-proxy (`cua daemon mcp` over HTTP on 127.0.0.1:18600). This serves
 stateless streamable HTTP on 127.0.0.1:18601/mcp; Pomerium's /mcp route points here.
 """
-import copy, json, os, shlex, subprocess
+import base64, binascii, copy, json, os, shlex, struct, subprocess
+from dataclasses import replace
 from typing import Annotated, Any
 
 from fastmcp import FastMCP, Context
+from fastmcp.server.middleware import Middleware
 from fastmcp.server.providers.proxy import ProxyClient, ProxyProvider
 from fastmcp.server.transforms import Transform
 from fastmcp.server.transforms.search import BM25SearchTransform
 from fastmcp.tools import Tool
 from fastmcp.tools.base import ToolResult
+from mcp.types import ImageContent, TextContent
 
 BACKEND = os.environ.get("CUA_GATEWAY_BACKEND", "http://127.0.0.1:18600/mcp")
 CUA_FILES = os.path.expanduser("~/bin/cua-files")
+SCREENSHOT = "computer_screenshot"
+SCREENSHOT_SPACES = ("example-gateway", "example-worker")
 
 LAYER1 = [
     # Spaces, shell, files
@@ -99,13 +104,65 @@ def clean_schema(s: Any) -> Any:
     return s
 
 
+def screenshot_image_info(image: ImageContent) -> dict[str, Any]:
+    info = {"mimeType": image.mime_type,
+            "sizeBytes": len(image.data) * 3 // 4 - image.data[-2:].count("=")}
+    if image.mime_type == "image/png":
+        try:
+            header = base64.b64decode(image.data[:32], validate=True)
+        except (ValueError, binascii.Error):
+            header = b""
+        if len(header) == 24 and header.startswith(bytes.fromhex("89504e470d0a1a0a0000000d49484452")):
+            info["width"], info["height"] = struct.unpack("!II", header[16:24])
+    return info
+
+
+def screenshot_result(result: ToolResult) -> ToolResult:
+    if result.is_error:
+        return result
+    images = [item for item in result.content if isinstance(item, ImageContent) and item.data]
+    if not images:
+        return ToolResult(content=[TextContent(type="text", text="The screenshot provider returned no image.")],
+                          is_error=True)
+    summary = [screenshot_image_info(image) for image in images]
+    text = "Screenshot image attached."
+    if len(summary) == 1 and "width" in summary[0]:
+        text = f"Screenshot attached ({summary[0]['width']} × {summary[0]['height']})."
+    # Keep native image blocks first; do not copy image bytes into text or JSON.
+    return ToolResult(content=[*images, TextContent(type="text", text=text)],
+                      structured_content={"status": "image_attached", "message": text, "images": summary},
+                      meta=result.meta)
+
+
+class ScreenshotCompatibility(Middleware):
+    async def on_call_tool(self, context, call_next):
+        message = context.message
+        if message.name != SCREENSHOT:
+            return await call_next(context)
+        args = dict(message.arguments or {})
+        if "space" in args:
+            space = args.pop("space")
+            if space not in SCREENSHOT_SPACES or args.get("sandbox") not in (None, space):
+                text = "Use a registered Space name and do not give conflicting space and sandbox arguments."
+                return ToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+            args["sandbox"] = space
+            context = replace(context, message=message.model_copy(update={"arguments": args}))
+        return screenshot_result(await call_next(context))
+
+
 class GeminiSafeSchemas(Transform):
     """Advertise layer-1 tools with cleaned input schemas. Calls still go to the real tool."""
 
     async def list_tools(self, tools):
         out = []
         for t in tools:
-            out.append(t.model_copy(update={"parameters": clean_schema(t.parameters)}))
+            parameters = clean_schema(t.parameters)
+            if t.name == SCREENSHOT:
+                parameters.setdefault("properties", {})["space"] = {
+                    "type": "string", "enum": list(SCREENSHOT_SPACES),
+                    "description": "Registered Space name; an alias for sandbox",
+                }
+            out.append(t.model_copy(update={"parameters": parameters}))
         return out
 
 
@@ -210,6 +267,7 @@ async def open_url(
 mcp.add_transform(TwoLayers(max_results=12, always_visible=LAYER1,
                             search_tool_name="find_more_tools", call_tool_name="call_more_tool"))
 mcp.add_transform(GeminiSafeSchemas())
+mcp.add_middleware(ScreenshotCompatibility())
 
 if __name__ == "__main__":
     mcp.run(transport="http", host="127.0.0.1", port=int(os.environ.get("CUA_GATEWAY_PORT", "18601")),
