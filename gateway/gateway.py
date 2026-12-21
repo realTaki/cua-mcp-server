@@ -154,7 +154,7 @@ mcp.add_provider(ProxyProvider(lambda: ProxyClient(BACKEND, forward_incoming_hea
 def file_link(
     op: Annotated[str, "upload or download"],
     space: Annotated[str, "example-gateway or example-worker"],
-    path: Annotated[str, "Absolute path on that Space"],
+    path: Annotated[str, "Canonical absolute ordinary-file path below /srv/cua-transfer on that Space"],
     ttl_seconds: Annotated[int, "How long the link stays valid, 30 to 3600"] = 600,
     overwrite: Annotated[bool, "Upload only: replace an existing file"] = False,
 ) -> str:
@@ -162,15 +162,32 @@ def file_link(
 
     The link works once, expires (10 min by default), and is bound to that one path. Use curl with it:
     upload `curl -fsS --upload-file ./FILE URL`, download `curl -fsS -o ./FILE URL`. Uploads are limited
-    to 250 MB. The file never passes through the model."""
+    to 250 MiB; downloads are limited to 1 GiB. Symlinks are not followed. Treat the URL as a
+    bearer credential. The file never passes through the model."""
     if op not in ("upload", "download"):
         raise ValueError("op must be upload or download")
+    if space not in ("example-gateway", "example-worker"):
+        raise ValueError("space must be example-gateway or example-worker")
     cmd = [CUA_FILES, "mint", op, "--space", space, "--path", path, "--ttl", str(int(ttl_seconds))]
     if overwrite:
         cmd.append("--overwrite")
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
-    if r.returncode != 0:
-        raise ValueError((r.stderr or r.stdout).strip())
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError("file link service unavailable") from None
+    if r.returncode:
+        # Only forward deliberately non-sensitive CLI hints. Never echo raw tool output.
+        hint = (r.stderr or "").strip()
+        safe_hints = {
+            "path must name a file below /srv/cua-transfer", "path must use canonical workspace components",
+            "target must be an ordinary permitted file, not a symlink or directory",
+            "target must be an ordinary file", "target is outside the allowed file boundary or invalid",
+            "file not found", "file already exists", "file already exists (use --overwrite to replace it)",
+            "download exceeds the 1 GiB limit", "transfer exceeds the size limit",
+            "remote transfer timed out", "remote transfer failed",
+            "file operation unavailable or path rejected",
+        }
+        raise ValueError(hint if hint in safe_hints else "file link could not be created")
     return r.stdout
 
 

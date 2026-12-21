@@ -35,26 +35,41 @@ def problems(s, path="$"):
     return out
 
 
-def text(r):
-    return " ".join(getattr(c, "text", "") for c in r.content)[:300]
+class CheckFailed(Exception):
+    pass
 
 
 async def main():
-    async with Client(URL) as c:
-        tools = await c.list_tools()
-        size = sum(len(json.dumps(t.model_dump(mode="json"))) for t in tools)
-        print(f"layer 1: {len(tools)} tools, {size} bytes")
-        bad = {t.name: problems(t.input_schema) for t in tools}
-        bad = {k: v for k, v in bad.items() if v}
-        print("gemini schema problems:", json.dumps(bad, indent=1) if bad else "none")
-        print("names:", ", ".join(t.name for t in tools))
-        r = await c.call_tool("space_bash", {"space": "example-worker", "command": "hostname; echo ok"})
-        print("space_bash yyz ->", text(r))
-        r = await c.call_tool("find_more_tools", {"query": "volume storage"})
-        print("find_more_tools ->", text(r)[:200])
-        r = await c.call_tool("call_more_tool", {"name": "connect_status", "arguments_json": "{}"})
-        print("call_more_tool connect_status ->", text(r)[:200])
-        r = await c.call_tool("call_more_tool", {"name": "list_tools", "arguments_json": json.dumps({"space": "example-gateway"})})
-        print("call_more_tool list_tools ->", text(r)[:200])
+    # Invoke this only through an already-authorized MCP client/endpoint.
+    async with Client(URL, timeout=45) as client:
+        tools = await client.list_tools()
+        names = {tool.name for tool in tools}
+        expected = {"file_link", "space_bash", "find_more_tools", "call_more_tool"}
+        bad = {tool.name: errors for tool in tools if (errors := problems(tool.input_schema))}
+        if not expected <= names or bad:
+            raise CheckFailed(f"catalog validation failed: missing={sorted(expected - names)}, schema_errors={bad}")
+        print(f"tools/list: {len(tools)} tools; validated schema")
+        for space in ("example-gateway", "example-worker"):
+            result = await client.call_tool("space_bash", {"space": space, "command": "hostname", "timeout": 15})
+            text = " ".join(getattr(item, "text", "") for item in result.content)
+            if space not in text.split():
+                # Some backends put their stdout in a JSON object.
+                try:
+                    found = json.loads(text)
+                except (TypeError, ValueError):
+                    found = {}
+                if not isinstance(found, dict) or str(found.get("stdout", "")).strip() != space:
+                    raise CheckFailed(f"space_bash did not verify {space}")
+            print(f"space_bash: {space} ok")
 
-asyncio.run(main())
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except Exception as exc:
+        # Do not print raw backend errors, content or URLs with credentials.
+        if isinstance(exc, CheckFailed):
+            print(str(exc), file=sys.stderr)
+        else:
+            print(f"gateway check failed ({type(exc).__name__})", file=sys.stderr)
+        sys.exit(1)

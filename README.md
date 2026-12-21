@@ -97,6 +97,10 @@ cua-files mint download --space example-gateway --path /srv/cua-transfer/x/repor
 - Pomerium 的 `timeout_read` 设为 30 分钟（默认 30 秒会把大文件上传 408 掉）。经 Funnel 实测上传约 2.7 MB/s，245 MB 大约 90 秒。
 - 访问日志里的路径带令牌，令牌用过即废，所以影响不大。
 
+- 链接只能访问两台既有 Space 之 /srv/cua-transfer 内的普通文件。目录和文件都不跟随任意符号链接；仅保留 the example host 既有的 /srv/cua-transfer/tmp → /tmp 官方别名。该别名下的子目录须由传输用户持有且不可被其他用户写入，文件也须由该用户持有。不能通过 /tmp 或家目录等其他路径直接发链接。
+- 无 --overwrite 的存储在最终发布时原子拒绝同名文件，两台机器一致。领取时只允许匹配的上传或下载请求；真实传输开始后链接即消耗，失败时重新申请。下载上限为 1 GiB，上传上限为 250 MiB。
+- 链接相当于一次性凭据，不粘贴到共享日志。文件服务仅记状态与字节数；Pomerium 请求日志不记录路径、查询、来源或请求头，既有 journal 和 OAuth 配置不变。
+
 ## Funnel 偶发 Bad Gateway
 
 失败的请求没有到达本机任何一层（Pomerium、tailscaled 都没有记录），而且都正好发生在 Tailscale 空闲后重新确认到 Funnel 入口节点的直连路线时。外部压测 15 分钟、空闲最长 200 秒再复用连接，全部成功。缓解：`cua-mcp-keepwarm.timer` 每 25 秒从公网走一遍入口，不让这条路线空闲。

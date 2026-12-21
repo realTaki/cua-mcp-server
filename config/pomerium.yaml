@@ -25,6 +25,23 @@ databroker_storage_connection_string: file:///home/cua-example/.local/state/cua-
 cookie_expire: 8760h
 
 # 读完整个请求（含请求体）的时限，默认 30s，上传大文件会被 408。传文件上限 250 MB，给 30 分钟。
+# /f/ tokens and OAuth values must not be written to request logs (path, query,
+# referer, and headers are deliberately omitted). Keep request/route correlation.
+access_log_fields:
+  - authority
+  - duration
+  - method
+  - request-id
+  - response-code
+  - response-code-details
+  - size
+  - upstream-cluster
+authorize_log_fields:
+  - method
+  - request-id
+  - route-id
+  - route-checksum
+
 timeout_read: 30m
 
 runtime_flags:

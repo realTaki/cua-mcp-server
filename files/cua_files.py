@@ -1,220 +1,515 @@
 #!/usr/bin/env python3
-"""cua-files: one-time, short-lived upload/download links for a single path on a Space.
-
-  cua_files.py mint upload   --space example-worker --path /srv/cua-transfer/x.tar.gz [--ttl 600] [--overwrite]
-  cua_files.py mint download --space example-gateway --path /srv/cua-transfer/report.pdf [--ttl 600]
-  cua_files.py serve        (systemd: cua-mcp-files.service, 127.0.0.1:18700, behind Pomerium at /f/)
-
-The link's token is the only credential: random 256-bit, stored hashed, valid once, expires (max 1h),
-bound to one operation, one Space and one absolute path. Minting needs a shell on example-gateway
-(e.g. the cua connector's space_bash), so only someone who can already run commands can mint.
-Files for example-gateway are written/read directly; any other Space goes through `cua sandbox cp`.
-"""
-import argparse, hashlib, http.server, json, os, secrets, shutil, socketserver, subprocess, sys, tempfile, time
+"""Single-use file transfers confined to ordinary files below /srv/cua-transfer."""
+import argparse
+import contextlib
+import hashlib
+import http.server
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import socket
+import socketserver
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from urllib.parse import quote
 
 STATE = os.path.expanduser("~/.local/state/cua-mcp-server/files")
 TOKENS = os.path.join(STATE, "tokens")
 STAGE = os.path.join(STATE, "staging")
 BASE_URL = "https://mcp.example.net/f/"
 LOCAL_SPACE = "example-gateway"
+SPACES = frozenset((LOCAL_SPACE, "example-worker"))
+WORKSPACE = "/srv/cua-transfer"
+# The installed workspace temp path on the example host is this exact host-owned alias.
+TMP_ALIAS = {"example-worker": "/tmp"}
 CUA = os.path.expanduser("~/.local/bin/cua")
 MAX_TTL, DEFAULT_TTL = 3600, 600
-MAX_BYTES = 250 * 1024**2  # 单个上传上限 250 MB（MiB）
+MAX_BYTES = 250 * 1024**2
+MAX_DOWNLOAD = 1024**3
 CHUNK = 1024 * 1024
+IO_TIMEOUT = 45
+TRANSFER_TIMEOUT = 1800
+TOKEN = re.compile(r"[A-Za-z0-9_-]{43}", re.ASCII)
+TOKEN_RECORD = re.compile(r"[a-f0-9]{64}(?:\.used)?", re.ASCII)
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+class TransferError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
 
 
 def log(msg):
     print(msg, file=sys.stderr, flush=True)
 
 
+def path_parts(path):
+    prefix = WORKSPACE + "/"
+    if not isinstance(path, str) or not path.startswith(prefix) or len(path) > 4095:
+        raise TransferError(400, "path must name a file below /srv/cua-transfer")
+    parts = path[len(prefix):].split("/")
+    if any(p in ("", ".", "..") or any(ord(c) < 32 or ord(c) == 127 for c in p) for p in parts):
+        raise TransferError(400, "path must use canonical workspace components")
+    return parts
+
+
+def trusted_temp_alias(parts, fd):
+    """Open the one declared the example host alias if the link still matches it."""
+    expected = TMP_ALIAS.get(socket.gethostname()) if WORKSPACE == "/srv/cua-transfer" else None
+    if not expected or len(parts) < 2 or parts[0] != "tmp":
+        return None
+    st = os.stat("tmp", dir_fd=fd, follow_symlinks=False)
+    if not stat.S_ISLNK(st.st_mode):
+        return None
+    if st.st_uid not in (0, os.getuid()) or os.readlink("tmp", dir_fd=fd) != expected:
+        raise TransferError(400, "temporary workspace alias does not match its configured target")
+    tmp_fd = os.open(expected, DIR_FLAGS)
+    st = os.fstat(tmp_fd)
+    if st.st_uid != 0 or not (st.st_mode & stat.S_ISVTX):
+        os.close(tmp_fd)
+        raise TransferError(400, "temporary workspace alias is not a root-owned sticky directory")
+    return tmp_fd
+
+
+@contextlib.contextmanager
+def parent_fd(path, create=False):
+    *parents, name = path_parts(path)
+    fd = os.open(WORKSPACE, DIR_FLAGS)
+    try:
+        alias_fd = trusted_temp_alias([*parents, name], fd)
+        restricted = alias_fd is not None
+        if restricted:
+            os.close(fd)
+            fd = alias_fd
+            parents = parents[1:]
+        for component in parents:
+            if create:
+                try:
+                    os.mkdir(component, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            next_fd = os.open(component, DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+            if restricted:
+                st = os.fstat(fd)
+                if st.st_uid != os.getuid() or st.st_mode & 0o022:
+                    raise TransferError(400, "temporary workspace directories must be private to the transfer user")
+        yield fd, name, restricted
+    finally:
+        os.close(fd)
+
+
+def existing_regular(fd, name, restricted=False):
+    try:
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or (restricted and st.st_uid != os.getuid()):
+        raise TransferError(400, "target must be an ordinary permitted file, not a symlink or directory")
+    return True
+
+
+@contextlib.contextmanager
+def open_download(path):
+    with parent_fd(path) as (fd, name, restricted):
+        src = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(src, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or (restricted and st.st_uid != os.getuid()):
+                raise TransferError(400, "target must be an ordinary file")
+            if st.st_size > MAX_DOWNLOAD:
+                raise TransferError(413, "download exceeds the 1 GiB limit")
+            yield f, st.st_size
+
+
+def copy_exact(src, dst, size, deadline=None):
+    read = getattr(src, "read1", src.read)
+    while size:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError
+        data = read(min(CHUNK, size))
+        if not data:
+            raise TransferError(400, "transfer ended early")
+        dst.write(data)
+        size -= len(data)
+
+
+def inspect_target(op, path, overwrite):
+    if op == "download":
+        with open_download(path):
+            return
+    try:
+        with parent_fd(path) as (fd, name, restricted):
+            if existing_regular(fd, name, restricted) and not overwrite:
+                raise FileExistsError
+    except FileNotFoundError:
+        pass  # missing parent directories are created on upload, not at mint
+
+
+def store_upload(path, overwrite, src, size):
+    if not 0 <= size <= MAX_BYTES:
+        raise TransferError(413, "upload exceeds the 250 MiB limit")
+    with parent_fd(path, create=True) as (fd, name, restricted):
+        if existing_regular(fd, name, restricted) and not overwrite:
+            raise FileExistsError
+        pending = ".cua-upload-" + secrets.token_hex(16) + ".part"
+        out = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        try:
+            with os.fdopen(out, "wb") as dst:
+                copy_exact(src, dst, size, time.monotonic() + TRANSFER_TIMEOUT)
+                dst.flush()
+                os.fsync(dst.fileno())
+            if overwrite:
+                # replace() changes the name, not the target of a symlink.
+                existing_regular(fd, name, restricted)
+                os.replace(pending, name, src_dir_fd=fd, dst_dir_fd=fd)
+            else:
+                # Publish the complete file atomically only if the destination does not exist.
+                os.link(pending, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(pending, dir_fd=fd)
+
+
+REMOTE_ERRORS = {
+    20: (404, "file not found"), 21: (409, "file already exists"),
+    22: (400, "target is outside the allowed file boundary or invalid"),
+    23: (413, "transfer exceeds the size limit"),
+    24: (504, "transfer timed out"),
+}
+
+
+def remote_helper(mode, path, value):
+    # Called as argv, never through a shell. Exit codes carry bounded, non-sensitive errors.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(24))
+    try:
+        if mode in ("inspect-download", "inspect-upload"):
+            inspect_target(mode[8:], path, value == "1")
+        elif mode == "read":
+            with open_download(path) as (f, size):
+                copy_exact(f, sys.stdout.buffer, size, time.monotonic() + TRANSFER_TIMEOUT)
+                sys.stdout.buffer.flush()
+        elif mode == "write" and value.isascii() and value.isdecimal():
+            size, overwrite = divmod(int(value), 2)
+            store_upload(path, bool(overwrite), sys.stdin.buffer, size)
+        else:
+            return 22
+    except FileNotFoundError:
+        return 20
+    except FileExistsError:
+        return 21
+    except TimeoutError:
+        return 24
+    except TransferError as exc:
+        return {413: 23, 504: 24}.get(exc.status, 22)
+    except OSError:
+        return 22
+    return 0
+
+
+def remote(space, mode, path, value="0", *, src=None, dst=None, timeout=TRANSFER_TIMEOUT):
+    if space not in SPACES or space == LOCAL_SPACE:
+        raise TransferError(400, "unknown remote space")
+    path_parts(path)
+    code = Path(__file__).read_text(encoding="utf-8")
+    argv = [CUA, "sandbox", "exec", "-i", space, "--", "python3", "-I", "-c",
+            code, "remote-helper", mode, path, value]
+    try:
+        result = subprocess.run(argv, stdin=src if src is not None else subprocess.DEVNULL,
+                                stdout=dst if dst is not None else subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise TransferError(504, "remote transfer timed out") from None
+    if result.returncode:
+        raise TransferError(*REMOTE_ERRORS.get(result.returncode, (502, "remote transfer failed")))
+
+
+def secure_dirs():
+    for path in (STATE, TOKENS, STAGE):
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            raise RuntimeError("invalid transfer state directory")
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            os.chmod(path, 0o700, follow_symlinks=False)
+
+
 def tpath(token):
-    return os.path.join(TOKENS, hashlib.sha256(token.encode()).hexdigest())
+    return os.path.join(TOKENS, hashlib.sha256(token.encode("ascii")).hexdigest())
+
+
+def valid_record(rec):
+    try:
+        return (isinstance(rec, dict) and rec["space"] in SPACES
+                and rec["op"] in ("upload", "download") and type(rec["exp"]) is int
+                and type(rec["overwrite"]) is bool and bool(path_parts(rec["path"])))
+    except (KeyError, TypeError, TransferError):
+        return False
 
 
 def mint(a):
-    if not os.path.isabs(a.path) or "\0" in a.path:
-        sys.exit("path must be absolute")
-    path = os.path.normpath(a.path)
-    ttl = max(30, min(a.ttl, MAX_TTL))
+    if a.space not in SPACES:
+        raise TransferError(400, "unknown space")
+    path_parts(a.path)
     if a.space == LOCAL_SPACE:
-        if a.op == "download" and not os.path.isfile(path):
-            sys.exit(f"no such file: {path}")
-        if a.op == "upload" and os.path.exists(path) and not a.overwrite:
-            sys.exit(f"exists (use --overwrite): {path}")
+        inspect_target(a.op, a.path, a.overwrite)
     else:
-        r = subprocess.run([CUA, "sandbox", "exec", a.space, "test", "-e", path], capture_output=True, timeout=60)
-        exists = r.returncode == 0
-        if a.op == "download" and not exists:
-            sys.exit(f"no such file on {a.space}: {path}")
-        if a.op == "upload" and exists and not a.overwrite:
-            sys.exit(f"exists on {a.space} (use --overwrite): {path}")
-    os.makedirs(TOKENS, mode=0o700, exist_ok=True)
+        remote(a.space, "inspect-" + a.op, a.path, "1" if a.overwrite else "0", timeout=60)
+    secure_dirs()
     token = secrets.token_urlsafe(32)
-    rec = {"op": a.op, "space": a.space, "path": path, "exp": int(time.time()) + ttl, "overwrite": a.overwrite}
-    fd = os.open(tpath(token), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    exp = int(time.time()) + max(30, min(a.ttl, MAX_TTL))
+    rec = dict(op=a.op, space=a.space, path=a.path, exp=exp, overwrite=a.overwrite)
+    fd = os.open(tpath(token), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(rec, f)
     url = BASE_URL + token
     curl = (f"curl -fsS --upload-file ./FILE '{url}'" if a.op == "upload" else f"curl -fsS -o ./FILE '{url}'")
-    print(json.dumps({"url": url, "op": a.op, "space": a.space, "path": path,
-                      "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(rec["exp"])),
-                      "single_use": True, "curl": curl}, ensure_ascii=False, indent=1))
+    print(json.dumps(dict(url=url, op=a.op, space=a.space, path=a.path,
+                          expires_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(exp)),
+                          single_use=True, curl=curl), ensure_ascii=False, indent=1))
 
 
-def take(token):
-    """Atomically consume a token. Returns its record, or None if unknown/used/expired."""
-    if not token or len(token) > 100:
+def read_record(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "r", encoding="utf-8") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise ValueError("not an ordinary record")
+        return json.loads(f.read(65536))
+
+
+def take(token, op):
+    """Only the correct operation can claim a fresh record, once, across processes."""
+    if not TOKEN.fullmatch(token):
         return None
     p = tpath(token)
     used = p + ".used"
     try:
-        os.rename(p, used)  # only one request can win this
-    except OSError:
+        rec = read_record(p)
+        if not valid_record(rec) or rec["op"] != op or rec["exp"] <= time.time():
+            return None
+        os.rename(p, used)
+    except (OSError, ValueError, RecursionError):
         return None
-    try:
-        with open(used) as f:
-            rec = json.load(f)
-    finally:
+    with contextlib.suppress(FileNotFoundError):
         os.unlink(used)
-    return rec if rec.get("exp", 0) >= time.time() else None
+    return rec if rec["exp"] > time.time() else None
 
 
 def sweep():
     now = time.time()
-    for n in os.listdir(TOKENS):
-        p = os.path.join(TOKENS, n)
+    for name in os.listdir(TOKENS):
+        if not TOKEN_RECORD.fullmatch(name):
+            continue
+        p = os.path.join(TOKENS, name)
         try:
-            with open(p) as f:
-                if json.load(f).get("exp", 0) < now - 60:
-                    os.unlink(p)
-        except Exception:
+            if now - os.lstat(p).st_mtime < 120:
+                continue  # avoid touching a record that is being written or claimed
+            rec = read_record(p)
+            if name.endswith(".used") or not valid_record(rec) or rec["exp"] <= now:
+                os.unlink(p)
+        except (ValueError, RecursionError):
+            with contextlib.suppress(OSError):
+                os.unlink(p)
+        except OSError:
             pass
-
-
-def cp(src, dst):
-    r = subprocess.run([CUA, "sandbox", "cp", src, dst], capture_output=True, text=True, timeout=3600)
-    if r.returncode != 0:
-        raise RuntimeError((r.stderr or r.stdout).strip()[-300:])
 
 
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "cua-files"
 
-    def log_message(self, fmt, *args):
-        pass  # the URL holds the token; log our own summary lines instead
+    def setup(self):
+        self.request.settimeout(IO_TIMEOUT)
+        super().setup()
+
+    def log_message(self, _fmt, *_args):
+        pass  # request targets contain bearer credentials
+
+    def common_headers(self):
+        self.close_connection = True
+        self.send_header("Connection", "close")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
 
     def reply(self, code, text):
-        b = (text + "\n").encode()
+        body = (text + "\n").encode()
         self.send_response(code)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.send_header("Content-Length", str(len(b)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.common_headers()
         self.end_headers()
-        self.wfile.write(b)
+        self.wfile.write(body)
 
-    def token(self):
-        p = self.path.split("?", 1)[0]
-        return p[len("/f/"):] if p.startswith("/f/") else ""
+    def record(self, op):
+        token = self.path.removeprefix("/f/") if self.path.startswith("/f/") else ""
+        rec = take(token, op)
+        if not rec:
+            raise TransferError(404, "link not valid (unknown, wrong operation, used or expired)")
+        return rec
+
+    def transfer_error(self, op, exc, headers_sent=False):
+        if isinstance(exc, TransferError):
+            status, detail = exc.status, str(exc)
+        elif isinstance(exc, FileExistsError):
+            status, detail = 409, "file already exists"
+        elif isinstance(exc, FileNotFoundError):
+            status, detail = 404, "file not found"
+        elif isinstance(exc, TimeoutError):
+            status, detail = 504, "transfer timed out"
+        else:
+            status, detail = 502, "transfer failed"
+        log(f"{op} failed ({status})")
+        self.close_connection = True
+        if not headers_sent:
+            with contextlib.suppress(OSError):
+                self.reply(status, detail)
 
     def do_GET(self):
-        rec = take(self.token())
-        if not rec or rec["op"] != "download":
-            return self.reply(404, "link not valid (unknown, used or expired)")
-        tmp = None
+        started = False
         try:
-            src = rec["path"]
-            if rec["space"] != LOCAL_SPACE:
-                fd, tmp = tempfile.mkstemp(dir=STAGE); os.close(fd)
-                cp(f"{rec['space']}:{src}", tmp)
-                src = tmp
-            size = os.path.getsize(src)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Content-Length", str(size))
-            self.send_header("Content-Disposition", f"attachment; filename=\"{os.path.basename(rec['path'])}\"")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            with open(src, "rb") as f:
-                shutil.copyfileobj(f, self.wfile, CHUNK)
-            log(f"download ok {rec['space']}:{rec['path']} {size}B")
-        except Exception as e:
-            log(f"download failed {rec['space']}:{rec['path']}: {e}")
-            try: self.reply(502, "download failed")
-            except Exception: pass
-        finally:
-            if tmp and os.path.exists(tmp): os.unlink(tmp)
+            rec = self.record("download")
+            with contextlib.ExitStack() as stack:
+                if rec["space"] == LOCAL_SPACE:
+                    f, size = stack.enter_context(open_download(rec["path"]))
+                else:
+                    f = stack.enter_context(tempfile.TemporaryFile(dir=STAGE))
+                    remote(rec["space"], "read", rec["path"], dst=f)
+                    size = f.seek(0, os.SEEK_END)
+                    if size > MAX_DOWNLOAD:
+                        raise TransferError(413, "download exceeds the 1 GiB limit")
+                    f.seek(0)
+                name = quote(os.path.basename(rec["path"]), safe="")
+                started = True
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Disposition", f"attachment; filename=download; filename*=UTF-8''{name}")
+                self.common_headers()
+                self.end_headers()
+                copy_exact(f, self.wfile, size, time.monotonic() + TRANSFER_TIMEOUT)
+            log(f"download ok ({size} bytes)")
+        except (TransferError, OSError) as exc:
+            self.transfer_error("download", exc, started)
 
     def do_PUT(self):
-        n = self.headers.get("Content-Length")
-        if n is None or not n.isdigit():
-            return self.reply(411, "Content-Length required (use curl --upload-file)")
-        n = int(n)
-        if n > MAX_BYTES:
-            return self.reply(413, f"file too large: {n / 1024**2:.1f} MB, limit is {MAX_BYTES // 1024**2} MB per upload; the link was not used")
-        rec = take(self.token())
-        if not rec or rec["op"] != "upload":
-            return self.reply(404, "link not valid (unknown, used or expired)")
-        fd, tmp = tempfile.mkstemp(dir=STAGE)
+        started = False
         try:
-            with os.fdopen(fd, "wb") as f:
-                left = n
-                while left:
-                    b = self.rfile.read(min(CHUNK, left))
-                    if not b:
-                        raise IOError("client closed early")
-                    f.write(b); left -= len(b)
-            dst = rec["path"]
-            if rec["space"] == LOCAL_SPACE:
-                if os.path.exists(dst) and not rec.get("overwrite"):
-                    raise FileExistsError(dst)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.move(tmp, dst); tmp = None
-            else:
-                cp(tmp, f"{rec['space']}:{dst}")
-            log(f"upload ok {rec['space']}:{dst} {n}B")
-            self.reply(201, f"stored {n} bytes at {rec['space']}:{dst}")
-        except Exception as e:
-            log(f"upload failed {rec['space']}:{rec['path']}: {e}")
-            try: self.reply(500, "upload failed")
-            except Exception: pass  # client already gone
-        finally:
-            if tmp and os.path.exists(tmp): os.unlink(tmp)
+            lengths = self.headers.get_all("Content-Length", [])
+            if self.headers.get_all("Transfer-Encoding"):
+                raise TransferError(400, "Transfer-Encoding is not accepted")
+            if not lengths:
+                raise TransferError(411, "Content-Length required (use curl --upload-file)")
+            if len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,19}", lengths[0]):
+                raise TransferError(400, "invalid Content-Length")
+            size = int(lengths[0])
+            if size > MAX_BYTES:
+                raise TransferError(413, "upload exceeds the 250 MiB limit; the link was not used")
+            rec = self.record("upload")
+            with tempfile.TemporaryFile(dir=STAGE) as f:
+                copy_exact(self.rfile, f, size, time.monotonic() + TRANSFER_TIMEOUT)
+                f.seek(0)
+                if rec["space"] == LOCAL_SPACE:
+                    store_upload(rec["path"], rec["overwrite"], f, size)
+                else:
+                    remote(rec["space"], "write", rec["path"], str(size * 2 + rec["overwrite"]), src=f)
+            started = True
+            self.reply(201, f"stored {size} bytes")
+            log(f"upload ok ({size} bytes)")
+        except (TransferError, OSError) as exc:
+            self.transfer_error("upload", exc, started)
 
     do_POST = do_PUT
 
 
 class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
+    request_queue_size = 32
+
+    def __init__(self, *args, **kwargs):
+        self.slots = threading.BoundedSemaphore(8)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            with contextlib.suppress(OSError):
+                request.settimeout(1)
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+    def handle_error(self, _request, _address):
+        log("file request failed unexpectedly")
 
 
 def serve(_):
-    for d in (TOKENS, STAGE):
-        os.makedirs(d, mode=0o700, exist_ok=True)
-    for n in os.listdir(STAGE):
-        os.unlink(os.path.join(STAGE, n))
-    srv = S(("127.0.0.1", 18700), H)
-    import threading
+    secure_dirs()
+    # Only old visible staging files remain from previous versions; current staging is anonymous.
+    for entry in os.scandir(STAGE):
+        if entry.is_file(follow_symlinks=False):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(entry.path)
+
     def sweeper():
         while True:
-            sweep(); time.sleep(60)
-    threading.Thread(target=sweeper, daemon=True).start()
-    log("cua-files listening on 127.0.0.1:18700")
-    srv.serve_forever()
+            try:
+                sweep()
+            except OSError:
+                log("file record sweep failed")
+            time.sleep(60)
+
+    with S(("127.0.0.1", 18700), H) as srv:
+        threading.Thread(target=sweeper, daemon=True).start()
+        log("cua-files ready")
+        srv.serve_forever()
 
 
 def main():
+    os.umask(0o077)
+    if len(sys.argv) == 5 and sys.argv[1] == "remote-helper":
+        sys.exit(remote_helper(*sys.argv[2:]))
     p = argparse.ArgumentParser(prog="cua-files")
     sp = p.add_subparsers(dest="cmd", required=True)
     m = sp.add_parser("mint", help="make a one-time link")
     m.add_argument("op", choices=["upload", "download"])
-    m.add_argument("--space", required=True)
+    m.add_argument("--space", required=True, choices=sorted(SPACES))
     m.add_argument("--path", required=True)
     m.add_argument("--ttl", type=int, default=DEFAULT_TTL, help="seconds, max 3600")
     m.add_argument("--overwrite", action="store_true")
     m.set_defaults(fn=mint)
     sp.add_parser("serve").set_defaults(fn=serve)
-    a = p.parse_args(); a.fn(a)
+    a = p.parse_args()
+    try:
+        a.fn(a)
+    except TransferError as exc:
+        log(str(exc))
+        sys.exit(1)
+    except FileExistsError:
+        sys.exit("file already exists (use --overwrite to replace it)")
+    except FileNotFoundError:
+        sys.exit("file not found")
+    except OSError:
+        sys.exit("file operation unavailable or path rejected")
 
 
 if __name__ == "__main__":
