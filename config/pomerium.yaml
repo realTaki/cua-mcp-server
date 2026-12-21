@@ -31,6 +31,15 @@ mcp_allowed_client_id_domains:
   - claude.ai                             # claude.ai 也可能用 CIMD
 
 routes:
+  # 一次性传文件链接（files/cua_files.py）。链接里的令牌就是凭证：只能用一次、几分钟过期、绑定一个路径，
+  # 所以这一条不走 GitHub 登录。要放在 MCP 路由前面。
+  - name: files
+    from: https://mcp.example.net
+    prefix: /f/
+    to: http://127.0.0.1:18700
+    allow_public_unauthenticated_access: true
+    timeout: 0s
+    idle_timeout: 0s
   - name: cua
     from: https://mcp.example.net
     to: http://127.0.0.1:18600            # mcp-proxy

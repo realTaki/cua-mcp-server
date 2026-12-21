@@ -78,3 +78,24 @@ journalctl --user -u cua-mcp-pomerium -f
   - OpenBot（示例主机）按设计自带两块虚拟屏（Xvfb :99/:100）和内置 driver，只能换 driver 二进制，不能接外部桌面或 Space；改它要动 /opt 里会被更新覆盖的脚本。
   - Hermes 的 computer_use 只有 cua-driver 后端，用到时临时起一个 `cua-driver mcp`，操作的是同一个 :1 桌面，用完就退。
   - ChatGPT（Dot / Dot-B）、Grok 是桌面应用，自带的应用内浏览器拆不掉；Codex 的 chrome 后端要在 Chromium 里装它的扩展和本地消息宿主，snap 版 Chromium 不好接，暂不改。
+
+## 按路径传文件（一次性链接）
+
+文件不经过模型：先用 MCP 的 `space_bash`（在 example-gateway 上）要一个链接，再用 curl 直接传。
+
+```
+cua-files mint upload   --space example-worker --path /srv/cua-transfer/x/data.tar.gz [--ttl 600] [--overwrite]
+cua-files mint download --space example-gateway --path /srv/cua-transfer/x/report.pdf
+```
+
+返回 JSON：`url`、过期时间和 curl 示例（上传 `curl -fsS --upload-file ./FILE URL`，下载 `curl -fsS -o ./FILE URL`）。
+
+- **链接本身就是凭证**：256 位随机令牌，只存哈希；只能用一次，默认 10 分钟、最长 1 小时过期；绑定一个操作、一台 Space、一个绝对路径。已存在的文件默认不覆盖。
+- 能要链接的前提是已经能在 phx 上跑命令，所以没有扩大权限。`/f/` 这条 Pomerium 路由不要 GitHub 登录，别的路径照旧。
+- 收发服务是 `files/cua_files.py`（只用 Python 标准库），`cua-mcp-files.service` 跑在 127.0.0.1:18700。phx 上直接读写；其他 Space 用 `cua sandbox cp` 经 Space 转过去。令牌和中转文件在 `~/.local/state/cua-mcp-server/files/`（700），单个文件上限 4 GiB。
+- 现成组件（rclone serve、copyparty）都没有"一次性、绑定路径、短期"的上传链接，所以这段胶水自己写，收发本身也就几十行。
+- 访问日志里的路径带令牌，令牌用过即废，所以影响不大。
+
+## Funnel 偶发 Bad Gateway
+
+失败的请求没有到达本机任何一层（Pomerium、tailscaled 都没有记录），而且都正好发生在 Tailscale 空闲后重新确认到 Funnel 入口节点的直连路线时。外部压测 15 分钟、空闲最长 200 秒再复用连接，全部成功。缓解：`cua-mcp-keepwarm.timer` 每 25 秒从公网走一遍入口，不让这条路线空闲。

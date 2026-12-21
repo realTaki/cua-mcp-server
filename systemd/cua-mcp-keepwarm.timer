@@ -1,0 +1,10 @@
+[Unit]
+Description=cua-mcp-server: keep the Funnel ingress path warm every 25s
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=25s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
