@@ -45,7 +45,7 @@ routes:
     idle_timeout: 0s
   - name: cua
     from: https://mcp.example.net
-    to: http://127.0.0.1:18600            # mcp-proxy
+    to: http://127.0.0.1:18601            # cua-mcp-gateway (FastMCP, two layers); rollback: 18600 = mcp-proxy
     timeout: 0s
     idle_timeout: 0s
     mcp:

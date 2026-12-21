@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""cua-mcp-gateway: the cua MCP tools in two layers, for Claude and Gemini alike.
+
+Layer 1: ~25 everyday tools listed directly (names unchanged), with input schemas rewritten into
+the plain JSON-Schema subset Gemini accepts (no uint formats, no type arrays, no const/oneOf/anyOf,
+no free-form maps).
+Layer 2: every other cua tool, folded behind two tools from FastMCP's BM25 search transform:
+`find_more_tools(query)` and `call_more_tool(name, arguments_json)`.
+
+Backend: the existing mcp-proxy (`cua daemon mcp` over HTTP on 127.0.0.1:18600). This serves
+streamable HTTP on 127.0.0.1:18601/mcp; Pomerium's /mcp route points here.
+"""
+import copy, json, os, subprocess
+from typing import Annotated, Any
+
+from fastmcp import FastMCP, Context
+from fastmcp.server.providers.proxy import ProxyClient, ProxyProvider
+from fastmcp.server.transforms import Transform
+from fastmcp.server.transforms.search import BM25SearchTransform
+from fastmcp.tools import Tool
+from fastmcp.tools.base import ToolResult
+
+BACKEND = os.environ.get("CUA_GATEWAY_BACKEND", "http://127.0.0.1:18600/mcp")
+CUA_FILES = os.path.expanduser("~/bin/cua-files")
+
+LAYER1 = [
+    # Spaces, shell, files
+    "list_spaces", "space_bash", "space_job", "space_write", "upload", "download", "file_link",
+    # desktop
+    "computer_screenshot", "computer_click", "computer_double_click", "computer_type", "computer_key",
+    "computer_hotkey", "computer_scroll", "computer_move_cursor", "computer_drag",
+    "computer_get_screen_size", "computer_window_list", "computer_window_focus", "computer_launch",
+    "computer_get_accessibility_tree", "computer_accessibility_act",
+    "computer_clipboard_get", "computer_clipboard_set",
+    # browser
+    "sandbox_open_browser",
+]
+
+CATEGORIES = """Categories (search by these words):
+- space management: create/add/delete/start/stop/resize spaces, images, prewarm, space_run, space_service, viewer, pip, relay, stream, teleport
+- services inside a Space: list_tools, call_tool (MCP services a Space declares)
+- more desktop: computer_* beyond the basics (windows, mouse down/up, files, shell, access grants)
+- sandbox: sandbox_* (local sandboxes, pools, VNC)
+- agent: agent_*, persistent_agent_* (coding agents running in a Space)
+- cloud: cloud_* (Spaces in your own AWS/GCP/Modal account, budget, cost)
+- volume: volume_* (shared storage volumes, grants, sync)
+- thread: thread_* (a Space's message thread, join codes)
+- network: network_*, hotspot_*
+- notifications: notifications_*, notify_user
+- skills: skills_* (recorded demonstrations)
+- share: share, share_list, share_stop, share_space, space_shares"""
+
+GEMINI_FORMATS = {"int32", "int64", "float", "double", "enum", "date-time"}
+DROP_KEYS = {"additionalProperties", "$schema", "default", "examples", "$defs", "definitions", "$id", "patternProperties"}
+
+
+def clean_schema(s: Any) -> Any:
+    """Rewrite a JSON schema into the subset Gemini's function declarations accept."""
+    if isinstance(s, list):
+        return [clean_schema(x) for x in s]
+    if not isinstance(s, dict):
+        return s
+    s = {k: copy.deepcopy(v) for k, v in s.items() if k not in DROP_KEYS}
+    nullable = bool(s.pop("nullable", False))
+    for k in ("anyOf", "oneOf", "allOf"):
+        if k in s:
+            variants = s.pop(k)
+            non_null = [v for v in variants if not (isinstance(v, dict) and v.get("type") == "null")]
+            nullable = nullable or len(non_null) < len(variants)
+            base = non_null[0] if non_null else {"type": "string"}
+            s = clean_schema({**base, **s})
+            nullable = nullable or bool(s.pop("nullable", False))
+    if "const" in s:
+        s["enum"] = [s.pop("const")]
+    t = s.get("type")
+    if isinstance(t, list):
+        non_null = [x for x in t if x != "null"]
+        s["type"] = non_null[0] if non_null else "string"
+        nullable = nullable or "null" in t
+    if "format" in s and s["format"] not in GEMINI_FORMATS:
+        s.pop("format")
+    if "properties" in s:
+        props = {}
+        for name, sub in s["properties"].items():
+            sub = clean_schema(sub)
+            if sub.get("type") == "object" and not sub.get("properties"):
+                continue  # free-form map: Gemini cannot express it, so the optional parameter is left out
+            props[name] = sub
+        s["properties"] = props
+        if "required" in s:
+            s["required"] = [r for r in s["required"] if r in props]
+            if not s["required"]:
+                s.pop("required")
+    if "items" in s:
+        s["items"] = clean_schema(s["items"])
+    if nullable:
+        s["nullable"] = True
+    return s
+
+
+class GeminiSafeSchemas(Transform):
+    """Advertise layer-1 tools with cleaned input schemas. Calls still go to the real tool."""
+
+    async def list_tools(self, tools):
+        out = []
+        for t in tools:
+            out.append(t.model_copy(update={"parameters": clean_schema(t.parameters)}))
+        return out
+
+
+class TwoLayers(BM25SearchTransform):
+    def _make_search_tool(self) -> Tool:
+        t = super()._make_search_tool()
+        return t.model_copy(update={"description": (
+            "Find more cua tools that are not listed directly. Returns matching tool names, descriptions "
+            "and input schemas; then run one with call_more_tool.\n\n" + CATEGORIES)})
+
+    def _make_call_tool(self) -> Tool:
+        transform = self
+
+        async def call_more_tool(
+            name: Annotated[str, "Exact tool name returned by find_more_tools"],
+            arguments_json: Annotated[str, "The tool's arguments as a JSON object string, e.g. {\"space\": \"example-gateway\"}"] = "{}",
+            ctx: Context = None,  # type: ignore[assignment]
+        ) -> ToolResult:
+            """Run a tool found with find_more_tools. Arguments go in as a JSON object string."""
+            if name in {transform._call_tool_name, transform._search_tool_name}:
+                raise ValueError(f"{name!r} cannot be called through call_more_tool")
+            if not any(t.name == name for t in await transform.get_tool_catalog(ctx)):
+                raise ValueError(f"Unknown tool: {name!r}; use find_more_tools first")
+            try:
+                args = json.loads(arguments_json or "{}")
+            except json.JSONDecodeError as e:
+                raise ValueError(f"arguments_json is not valid JSON: {e}")
+            if not isinstance(args, dict):
+                raise ValueError("arguments_json must be a JSON object")
+            return await ctx.fastmcp.call_tool(name, args)
+
+        return Tool.from_function(fn=call_more_tool, name=self._call_tool_name)
+
+
+mcp = FastMCP(
+    "cua",
+    instructions=(
+        "Two cua Spaces: example-gateway (the example host) and example-worker (the example host). Everyday tools are listed "
+        "directly; find_more_tools/call_more_tool reach the rest. To move a file between your own computer "
+        "and a Space without it passing through the model, call file_link and curl the returned URL."),
+)
+mcp.add_provider(ProxyProvider(lambda: ProxyClient(BACKEND, forward_incoming_headers=False), cache_ttl=300))
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False})
+def file_link(
+    op: Annotated[str, "upload or download"],
+    space: Annotated[str, "example-gateway or example-worker"],
+    path: Annotated[str, "Absolute path on that Space"],
+    ttl_seconds: Annotated[int, "How long the link stays valid, 30 to 3600"] = 600,
+    overwrite: Annotated[bool, "Upload only: replace an existing file"] = False,
+) -> str:
+    """Get a one-time link to upload a file to, or download a file from, a path on a Space.
+
+    The link works once, expires (10 min by default), and is bound to that one path. Use curl with it:
+    upload `curl -fsS --upload-file ./FILE URL`, download `curl -fsS -o ./FILE URL`. Uploads are limited
+    to 250 MB. The file never passes through the model."""
+    if op not in ("upload", "download"):
+        raise ValueError("op must be upload or download")
+    cmd = [CUA_FILES, "mint", op, "--space", space, "--path", path, "--ttl", str(int(ttl_seconds))]
+    if overwrite:
+        cmd.append("--overwrite")
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    if r.returncode != 0:
+        raise ValueError((r.stderr or r.stdout).strip())
+    return r.stdout
+
+
+mcp.add_transform(TwoLayers(max_results=12, always_visible=LAYER1,
+                            search_tool_name="find_more_tools", call_tool_name="call_more_tool"))
+mcp.add_transform(GeminiSafeSchemas())
+
+if __name__ == "__main__":
+    mcp.run(transport="http", host="127.0.0.1", port=int(os.environ.get("CUA_GATEWAY_PORT", "18601")),
+            path="/mcp", show_banner=False)

@@ -1,8 +1,8 @@
 [Unit]
 Description=cua-mcp-server: Pomerium (OAuth for MCP, GitHub login)
-# Wants 而不是 Requires：mcp-proxy / cua daemon 重启时不连带重启 Pomerium（期间只短暂 502，登录不受影响）
-Wants=cua-mcp-proxy.service cua-mcp-tailscaled.service
-After=cua-mcp-proxy.service cua-mcp-tailscaled.service
+# Wants 而不是 Requires：gateway / mcp-proxy / cua daemon 重启时不连带重启 Pomerium（期间只短暂 502，登录不受影响）
+Wants=cua-mcp-gateway.service cua-mcp-tailscaled.service
+After=cua-mcp-gateway.service cua-mcp-tailscaled.service
 
 [Service]
 Type=simple

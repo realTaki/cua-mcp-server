@@ -100,3 +100,15 @@ cua-files mint download --space example-gateway --path /srv/cua-transfer/x/repor
 ## Funnel 偶发 Bad Gateway
 
 失败的请求没有到达本机任何一层（Pomerium、tailscaled 都没有记录），而且都正好发生在 Tailscale 空闲后重新确认到 Funnel 入口节点的直连路线时。外部压测 15 分钟、空闲最长 200 秒再复用连接，全部成功。缓解：`cua-mcp-keepwarm.timer` 每 25 秒从公网走一遍入口，不让这条路线空闲。
+
+## 两层工具（cua-mcp-gateway，2026-12-21 起）
+
+Pomerium 的 `/mcp` 现在指向 `cua-mcp-gateway`（127.0.0.1:18601，FastMCP 4.2.10，`gateway/gateway.py`），它再连原来的 mcp-proxy（18600）。Claude 和 Gemini 共用。
+
+- **第一层**（直接列出，名字不变）：`list_spaces`、`space_bash`、`space_job`、`space_write`、`upload`、`download`、`file_link`；桌面 `computer_screenshot/click/double_click/move_cursor/type/key/hotkey/scroll/drag/clipboard_get/clipboard_set/window_list/window_focus/launch/get_screen_size/get_accessibility_tree/accessibility_act`；浏览器 `sandbox_open_browser`。
+- **第二层**：其余 150 多个工具折叠在 `find_more_tools(query)` 和 `call_more_tool(name, arguments_json)` 后面（FastMCP 自带的 BM25 搜索）。门类写在 `find_more_tools` 的说明里：Space 管理、Space 内服务（`list_tools`/`call_tool`）、更多桌面操作、sandbox、agent、cloud、volume、thread、network、notifications、skills、share。
+- **Gemini 兼容**：第一层的参数改写成 Gemini 认的写法（去掉 uint 格式、`["x","null"]` 类型、const/oneOf/anyOf、additionalProperties）。`list_spaces` 的 `labels` 和 `space_job` 的 `env` 这两个可选的自由 map 参数没列出来（要用就走 `call_more_tool`）。实际调用照原样转给 cua。
+- `file_link(op, space, path, ttl_seconds, overwrite)` 就是 `cua-files mint`。
+- 检查：`gateway-venv/bin/python gateway/check.py` 会按 Gemini 的规则检查工具列表，并实际调一次 `space_bash`、`find_more_tools`、`call_more_tool`。
+- **回滚**：把 `config/pomerium.yaml` 里 `/mcp` 路由的 `to:` 改回 `http://127.0.0.1:18600`（Pomerium 自动重载）。
+- Gemini 会在注册时把工具列表存下来，工具变了要在 Gemini 里重新连接一次。

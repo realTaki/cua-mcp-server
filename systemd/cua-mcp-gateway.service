@@ -1,0 +1,15 @@
+[Unit]
+Description=cua-mcp-server: two-layer MCP gateway (FastMCP) on 127.0.0.1:18601/mcp, in front of mcp-proxy
+Wants=cua-mcp-proxy.service
+After=cua-mcp-proxy.service
+
+[Service]
+Type=simple
+Environment=DO_NOT_TRACK=1
+Environment=FASTMCP_LOG_LEVEL=WARNING
+ExecStart=%h/.local/share/cua-mcp-server/gateway-venv/bin/python -I /srv/cua-mcp-example/gateway/gateway.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
