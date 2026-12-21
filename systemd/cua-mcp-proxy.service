@@ -9,7 +9,7 @@ Environment=DO_NOT_TRACK=1
 Environment=CUA_TELEMETRY=0
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/.local/bin/mcp-proxy --host 127.0.0.1 --port 18600 --transport streamablehttp --pass-environment -- %h/.local/bin/cua daemon mcp
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

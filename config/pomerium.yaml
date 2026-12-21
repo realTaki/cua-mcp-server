@@ -12,6 +12,12 @@ idp_provider: github
 idp_client_secret_file: /home/cua-example/.config/cua-mcp-server/github-client-secret
 cookie_secret_file: /home/cua-example/.config/cua-mcp-server/cookie-secret
 shared_secret_file: /home/cua-example/.config/cua-mcp-server/shared-secret
+# signing_key 不单独设：官方默认从 shared_secret 派生，shared_secret 固定在文件里，所以签名密钥也固定。
+
+# 数据存储（databroker）用官方的 file 后端（pebble），重启后登录会话、claude.ai 的动态注册客户端和刷新令牌都还在。
+# 默认的 memory 后端每次重启全丢，claude.ai 就得重新授权。目录由 systemd 的 StateDirectory 建（700）。
+databroker_storage_type: file
+databroker_storage_connection_string: file:///home/cua-example/.local/state/cua-mcp-server/pomerium-databroker
 
 runtime_flags:
   mcp_dynamic_client_registration: true   # claude.ai 用动态注册接入
@@ -28,6 +34,7 @@ routes:
     mcp:
       server:
         path: /mcp
+        max_request_bytes: 16777216     # 16 MiB；默认只有 4 KiB，稍长的命令或上传文件就 413
     policy:
       - allow:
           and:

@@ -7,7 +7,7 @@ Type=simple
 Environment=DO_NOT_TRACK=1
 Environment=CUA_TELEMETRY=0
 ExecStart=%h/.local/bin/cua daemon start --foreground
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

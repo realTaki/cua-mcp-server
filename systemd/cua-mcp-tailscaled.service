@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 Type=simple
 ExecStart=/usr/sbin/tailscaled --tun=userspace-networking --port=0 --statedir=%h/.local/state/cua-mcp-server/tailscale --socket=%t/cua-tailscaled.sock
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

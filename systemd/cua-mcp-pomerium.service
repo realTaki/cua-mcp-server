@@ -1,13 +1,17 @@
 [Unit]
 Description=cua-mcp-server: Pomerium (OAuth for MCP, GitHub login)
-Requires=cua-mcp-proxy.service
-After=cua-mcp-proxy.service
+# Wants 而不是 Requires：mcp-proxy / cua daemon 重启时不连带重启 Pomerium（期间只短暂 502，登录不受影响）
+Wants=cua-mcp-proxy.service cua-mcp-tailscaled.service
+After=cua-mcp-proxy.service cua-mcp-tailscaled.service
 
 [Service]
 Type=simple
 EnvironmentFile=%h/.config/cua-mcp-server/pomerium.env
+# 持久化数据存储目录：~/.local/state/cua-mcp-server/pomerium-databroker（700）
+StateDirectory=cua-mcp-server/pomerium-databroker
+StateDirectoryMode=0700
 ExecStart=%h/.local/bin/pomerium --config /srv/cua-mcp-example/config/pomerium.yaml
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

@@ -30,6 +30,15 @@ claude.ai ──HTTPS──▶ Tailscale Funnel，独立节点 cua（443 入口 
 
 systemd 用户单元（已开 linger，全部 enable 开机自启），本仓库 `systemd/` 里，用 `systemctl --user link` 链进去：`cua-mcp-tailscaled`（第二个 tailscaled，用户态，节点名 cua，state 在 ~/.local/state/cua-mcp-server/tailscale，只负责公网入口）、`cua-mcp-daemon` → `cua-mcp-proxy` → `cua-mcp-pomerium`。Funnel 配置存在 cua 节点的 state 里，重启后自动恢复。example-gateway 本身的系统 tailscaled 不开 Funnel。
 
+## 重启后不掉登录、开机自启
+
+- **登录持久化**：Pomerium 数据存储（databroker）用官方 `file` 后端（`databroker_storage_type: file`），数据在 `~/.local/state/cua-mcp-server/pomerium-databroker/`（700，单元的 `StateDirectory` 建）。会话、claude.ai 动态注册的客户端、刷新令牌都在这里，Pomerium 或整机重启后不用重新授权。
+- 这个目录里有令牌：不拷走、不进仓库；删掉它等于让所有人重新登录。
+- `cookie-secret`、`shared-secret` 固定在密钥目录；签名密钥按官方默认从 shared secret 派生，也固定。
+- **开机自启**：四个用户单元都 enable 在 `default.target`，linger 已开，开机不用登录就起。顺序：`cua-mcp-tailscaled`、`cua-mcp-daemon` → `cua-mcp-proxy`（Requires daemon）→ `cua-mcp-pomerium`（After proxy 和 tailscaled，用 Wants，proxy 重启不连带它）。全部 `Restart=always`。
+- **请求大小**：MCP 路由 `max_request_bytes` 设为 16 MiB（默认 4 KiB 会让长命令、上传 413）。
+- 验证：`systemctl --user restart cua-mcp-pomerium` 后连接器照常能用。
+
 ## 连接器
 
 - 地址：`https://mcp.example.net/mcp`
