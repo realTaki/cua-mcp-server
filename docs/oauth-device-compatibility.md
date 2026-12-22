@@ -140,6 +140,37 @@ The client and protocol fixtures can be reviewed without contacting an issuer:
 python3 -m unittest discover -s tests -p test_device_mcp.py
 ```
 
+### Keycloak operator compatibility note (26.8.4)
+
+A resource and an issuer are different services. A Keycloak installation is
+not part of this repository. The [26.8.4 release](https://github.com/keycloak/keycloak/releases/tag/26.8.4)
+provides a concrete reference for checking a separately provisioned issuer:
+
+- [Realm discovery](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/protocol/oidc/OIDCWellKnownProvider.java)
+  advertises the device endpoint when the server feature is enabled. The
+  [device endpoint](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/protocol/oidc/grants/device/endpoints/DeviceEndpoint.java)
+  independently checks whether *this client* may use the device grant.
+  Discovery alone does not show client approval.
+- The same endpoint publishes a bare verification URI and a separate
+  code-bearing complete URI. This CLI deliberately displays the bare URI plus
+  the human code, ignores the complete URI, and never places a code in a
+  displayed URL. An alternate verification origin must be operator-pinned.
+- The device request checks the OIDC client's PKCE policy and the
+  [token grant](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/protocol/oidc/grants/device/DeviceGrantType.java)
+  validates the verifier if required. This CLI implements baseline RFC 8628;
+  it does not yet send a device-flow PKCE challenge or verifier. A client that
+  requires S256 for this grant is therefore outside this version's supported
+  profiles. Retain the issuer policy; use a compatible client rather than
+  disabling it. Browser PKCE on the ordinary MCP route is independent.
+- Supply exactly the diagnostic scope for the dedicated public client.
+  The CLI sends the resource indicator at both steps. The issuer must actually
+  issue an access token for that audience and the resource must enforce it;
+  a successful device prompt or metadata listing does not verify that binding.
+  In particular, an upstream GitHub sign-in or GitHub API access token does
+  not by itself authorize an independent MCP resource. Accept the client as
+  integrated only when its token returns the two fixed repository rows and a
+  token for a different audience is rejected by that resource.
+
 ## Non-production acceptance gates
 
 1. The old route still rejects anonymous requests, serves its original PRM,
