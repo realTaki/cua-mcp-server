@@ -61,6 +61,13 @@ routes:
     allow_public_unauthenticated_access: true
     timeout: 0s
     idle_timeout: 0s
+  # Public UI assets only. The browser obtains an MCP token from Pomerium,
+  # and the normal protected /mcp route enforces the existing identity policy.
+  - name: workbench-key-page
+    from: @@PUBLIC_ORIGIN@@
+    prefix: /workbench-key/
+    to: http://127.0.0.1:18700
+    allow_public_unauthenticated_access: true
   - name: cua
     from: @@PUBLIC_ORIGIN@@
     to: http://127.0.0.1:18601            # cua-mcp-gateway (FastMCP, two layers); rollback: 18600 = mcp-proxy

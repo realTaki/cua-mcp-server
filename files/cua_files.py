@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Single-use file transfers confined to ordinary files below the configured transfer root."""
 import argparse
+import base64
 import contextlib
 import hashlib
 import http.server
@@ -376,7 +377,69 @@ class H(http.server.BaseHTTPRequestHandler):
             with contextlib.suppress(OSError):
                 self.reply(status, detail)
 
+    def key_page(self, head=False):
+        # This is a fixed static OAuth public client, not a token broker.
+        # Callback query strings are never parsed, reflected or logged here.
+        route = self.path.partition("?")[0]
+        if not route.startswith("/workbench-key/"):
+            return False
+        if self.command not in ("GET", "HEAD"):
+            self.reply(405, "method not allowed")
+            return True
+        root = Path(__file__).resolve().parents[1] / "web" / "workbench-key"
+        try:
+            if route in ("/workbench-key/", "/workbench-key/callback"):
+                src = (root / "app.js").read_bytes()
+                sha = base64.b64encode(hashlib.sha256(src).digest())
+                body = (root / "index.html").read_bytes().replace(b"@@JS_INTEGRITY@@", b"sha256-" + sha)
+                mime = "text/html; charset=utf-8"
+            elif route in ("/workbench-key/app.js", "/workbench-key/app.css"):
+                body = (root / route.rsplit("/", 1)[1]).read_bytes()
+                mime = "application/javascript" if route.endswith(".js") else "text/css"
+            elif route == "/workbench-key/client.json":
+                config = Path.home() / ".config/cua-mcp-server/workbench-key-public-client.json"
+                fd = os.open(config, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as f:
+                    st = os.fstat(f.fileno())
+                    if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+                            or st.st_mode & 0o077 or st.st_size > 16384):
+                        raise ValueError("invalid public client configuration")
+                    c = json.load(f)
+                if (set(c) != {"client_id", "redirect_uri", "resource"}
+                        or not isinstance(c["client_id"], str)
+                        or not re.fullmatch(r"[A-Za-z0-9._~:-]{1,8192}", c["client_id"])
+                        or not PUBLIC_ORIGIN.startswith("https://")
+                        or c["redirect_uri"] != PUBLIC_ORIGIN + "/workbench-key/callback"
+                        or c["resource"] != PUBLIC_ORIGIN + "/mcp"):
+                    raise ValueError("invalid public client configuration")
+                body, mime = json.dumps(c).encode(), "application/json"
+            else:
+                self.reply(404, "not found")
+                return True
+        except (OSError, ValueError, TypeError):
+            self.reply(503, "key page not configured")
+            return True
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Permissions-Policy", "clipboard-write=(self), camera=(), microphone=(), geolocation=()")
+        self.send_header("X-Frame-Options", "DENY")
+        self.common_headers()
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
+        return True
+
+    def do_HEAD(self):
+        if not self.key_page(head=True):
+            self.reply(405, "method not allowed")
+
     def do_GET(self):
+        if self.key_page():
+            return
         started = False
         try:
             rec = self.record("download")
@@ -404,6 +467,9 @@ class H(http.server.BaseHTTPRequestHandler):
             self.transfer_error("download", exc, started)
 
     def do_PUT(self):
+        if self.path.partition("?")[0].startswith("/workbench-key/"):
+            self.key_page()
+            return
         started = False
         try:
             lengths = self.headers.get_all("Content-Length", [])

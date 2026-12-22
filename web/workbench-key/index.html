@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><link rel="icon" href="data:,">
+<title>CUA · MCP Key</title><link rel="stylesheet" href="/workbench-key/app.css">
+</head><body><main>
+<p class="label">CUA / WORKBENCH</p><h1>MCP Key</h1>
+<p>Sign in with your existing CUA account to get a bearer token for this gateway’s <code>/mcp</code> resource.</p>
+<p lang="zh">用原 CUA 账户登录，复制后粘贴到 Workbench 凭据的 <strong>Value</strong>。不用在电脑上运行程序。</p>
+<p id="status" role="status" aria-live="polite">Ready to sign in.</p>
+<button id="login" type="button">Sign in / 登录</button>
+<button id="copy" type="button" hidden>Copy MCP Key / 复制 MCP Key</button>
+<button id="clear" type="button" hidden>Clear this page / 清除本页</button>
+<p id="receipt"></p><footer>Only paste the key into the intended masked credential field. A static Workbench credential does not refresh itself. Clearing the page does not revoke an issued token.</footer>
+<noscript>JavaScript is required for OAuth with PKCE. No token is issued by this page.</noscript>
+</main><script src="/workbench-key/app.js" integrity="@@JS_INTEGRITY@@"></script></body></html>

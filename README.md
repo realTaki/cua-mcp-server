@@ -74,6 +74,16 @@ and backend instance. Neither profile exposes the regular gateway's general
 shell, desktop, or file tools.
 For the regular OAuth gateway's shell, file and desktop tools, see the [Workbench full-gateway workflow](docs/workbench-general-cua.md), which requires a credential authorized for that resource.
 
+**Get a bearer token in your browser.** Open `/workbench-key/` on your gateway,
+choose **Sign in**, and complete the existing Pomerium identity-provider flow.
+Once the protected `/mcp` endpoint accepts your token and returns its general
+CUA catalog, choose **Copy MCP Key** and paste it into the intended Workbench
+credential's masked **Value**. The page shows the issuer's actual expiration
+in UTC. It issues no keys of its own and does not store access or refresh
+tokens. A static Workbench slot does not refresh automatically. The normal
+OAuth policy still decides which account may use the resource. For operator
+setup and privacy details see [the browser key page](docs/workbench-key-page.md).
+
 1. In Workbench, open **Settings → Credentials → Add credential → Custom**.
    Enter the endpoint's exact host as **Domain** (for example,
    `mcp.example.invalid`, without a scheme or path), choose
