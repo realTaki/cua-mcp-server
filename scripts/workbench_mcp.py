@@ -114,7 +114,7 @@ class Client:
         if params is not None:
             body["params"] = params
         try:
-            body_encoded = json.dumps(body, allow_nan=False, separators=(",", ":")).encode("utf-8")
+            body_encoded = json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
         except (ValueError, UnicodeError, RecursionError):
             raise MCPError("MCP parameters must be valid JSON.") from None
         if len(body_encoded) > LIMIT:
@@ -251,15 +251,22 @@ def main(argv=None):
     call = modes.add_parser("call", help="Call one explicitly allowed, discovered tool")
     call.add_argument("name")
     call.add_argument("--allow-tool", action="append", required=True)
-    call.add_argument("--arguments", default="{}")
+    payload = call.add_mutually_exclusive_group()
+    payload.add_argument("--arguments", default="{}")
+    payload.add_argument("--arguments-stdin", action="store_true", help="Read the JSON object from stdin (max 16384 bytes)")
     a = p.parse_args(argv)
     try:
-        args = _decode(a.arguments.encode("utf-8")) if a.action == "call" else None
+        args = None
+        if a.action == "call":
+            raw = sys.stdin.buffer.read(16385) if a.arguments_stdin else a.arguments.encode("utf-8")
+            if len(raw)>16384:
+                raise MCPError("Tool arguments exceed 16384 bytes.")
+            args = _decode(raw)
         client = Client(a.endpoint, a.allowed_origin, a.timeout)
         report = client.run(a.action, getattr(a, "name", None), args, getattr(a, "allow_tool", ()))
         print(json.dumps(report, ensure_ascii=True, allow_nan=False))
         return 0
-    except (MCPError, ValueError, UnicodeError) as err:
+    except (MCPError, ValueError, UnicodeError, OSError) as err:
         print("workbench-mcp: " + (str(err) if isinstance(err, MCPError) else "Invalid JSON input."),
               file=sys.stderr)
         return 1

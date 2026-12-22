@@ -10,6 +10,7 @@ import hmac
 import json
 import os
 import re
+import runpy
 import shlex
 import stat
 import threading
@@ -63,8 +64,13 @@ def configured_json(path, *, private=False):
         return json.loads(data)
 
 
-def topology(path):
+def topology(path, *, include_project=False):
     data = configured_json(path, private=True)
+    project = None
+    if type(data) is dict and "project" in data:
+        project = data.pop("project")
+        if type(project) is not dict:
+            raise ValueError("Invalid project profile")
     if type(data) is not dict or set(data) not in ({"native_mcp_url", "hosts", "path"}, {"native_mcp_url", "hosts", "path", "repositories"}):
         raise ValueError("Invalid diagnostic topology")
     endpoint, hosts, route = data["native_mcp_url"], data["hosts"], data["path"]
@@ -93,10 +99,15 @@ def topology(path):
             raise ValueError("Invalid configured repository path")
         if public is not None and (type(public) is not str or not PUBLIC_REPO.fullmatch(public) or public.endswith(".git")):
             raise ValueError("Invalid public GitHub repository")
-    return endpoint, hosts, route, repos
+    if project is not None:
+        if not include_project:
+            raise ValueError("Project profile requires explicit project mode")
+        kit = runpy.run_path(os.path.join(os.path.dirname(__file__), "project_tools.py"))
+        project = (kit["project_config"](project, route, hosts, repos), kit)
+    return (endpoint, hosts, route, repos, project) if include_project else (endpoint, hosts, route, repos)
 
 
-def allowed(headers, credential_path, now):
+def allowed(headers, credential_path, now, *, audience=None):
     # One RFC 6750 credential, never cookies, URLs, ambient identity headers or logs.
     rows = headers.get_all("Authorization", [])
     if len(rows) != 1:
@@ -106,7 +117,12 @@ def allowed(headers, credential_path, now):
         return False
     try:
         state = configured_json(credential_path, private=True)
-        if type(state) is not dict or set(state) != {"sha256", "issued_at", "expires_at"}:
+        expected = {"sha256", "issued_at", "expires_at"}
+        if audience is not None:
+            expected.add("audience")
+        if type(state) is not dict or set(state) != expected:
+            return False
+        if audience is not None and state.get("audience") != audience:
             return False
         digest, issued, expires = state["sha256"], state["issued_at"], state["expires_at"]
         if type(digest) is not str or not DIGEST.fullmatch(digest) or digest == "0" * 64:
@@ -250,7 +266,11 @@ def heartbeat(server, now):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port, credential_path, endpoint, hosts, route, repos, clock=time.time):
+    def __init__(self, port, credential_path, endpoint, hosts, route, repos, clock=time.time, *, project=None):
+        self.project, self.project_kit = project if project is not None else (None, None)
+        self.project_lock = threading.Lock()
+        self.project_attempted = False
+        self.project_job = None
         self.route = route
         self.endpoint = endpoint
         self.hosts = hosts
@@ -324,7 +344,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404)
         srv = self.server
         now = int(srv.clock())
-        if not allowed(self.headers, srv.credential_path, now):
+        project = getattr(srv, "project", None)
+        authenticated = (allowed(self.headers, srv.credential_path, now, audience=project["audience"]) if project else
+                         allowed(self.headers, srv.credential_path, now))
+        if not authenticated:
             return self.reply(401, {"error": "unauthorized"}, challenge=True)
 
         # No chunked request input, compression, batch calls or unbounded data.
@@ -361,18 +384,24 @@ class Handler(BaseHTTPRequestHandler):
                       "serverInfo": {"name": "oracle-readonly", "version": "0.1"},
                       "capabilities": {"tools": {"listChanged": False}}}
         elif method == "tools/list":
-            result = {"tools": [PING_TOOL] + ([REPO_TOOL] if getattr(srv, "repos", None) else [])}
+            result = {"tools": (srv.project_kit["catalog"](project, REPO_TOOL) if project else
+                                [PING_TOOL] + ([REPO_TOOL] if getattr(srv, "repos", None) else []))}
         elif method == "ping":
             result = {}
         elif method == "tools/call":
             name = params.get("name")
-            if params.get("arguments", {}) != {} or (
-                name != "ping" and not (name == "repo_status" and getattr(srv, "repos", None))
-            ):
-                return self.reply(200, {**base, "error": {"code": -32602, "message": "Unregistered tool or nonempty arguments"}})
-            data = heartbeat(srv, now) if name == "ping" else repository_status(srv, now)
+            args = params.get("arguments", {})
+            if project is not None:
+                if not srv.project_kit["check_arguments"](name, args, project):
+                    return self.reply(200, {**base, "error": {"code": -32602, "message": "Invalid project tool or selection"}})
+                data = (repository_status(srv, now) if name == "repo_status" else
+                        srv.project_kit["dispatch"](srv, name, args))
+            else:
+                if args != {} or (name != "ping" and not (name == "repo_status" and getattr(srv, "repos", None))):
+                    return self.reply(200, {**base, "error": {"code": -32602, "message": "Unregistered tool or nonempty arguments"}})
+                data = heartbeat(srv, now) if name == "ping" else repository_status(srv, now)
             result = {"content": [{"type": "text", "text": json.dumps(data)}],
-                      "structuredContent": data, "isError": False}
+                      "structuredContent": data, "isError": bool(project and data.get("state") == "unavailable")}
         else:
             return self.reply(200, {**base, "error": {"code": -32601, "message": "Method unavailable"}})
         return self.reply(200, {**base, "result": result})
@@ -384,8 +413,8 @@ def main():
     p.add_argument("--credential-state", required=True, help="Private JSON with a digest and validity; no bearer value.")
     p.add_argument("--topology", required=True, help="Private local diagnostic topology JSON.")
     a = p.parse_args()
-    endpoint, hosts, route, repos = topology(a.topology)
-    with Server(a.listen_port, a.credential_state, endpoint, hosts, route, repos) as srv:
+    endpoint, hosts, route, repos, project = topology(a.topology, include_project=True)
+    with Server(a.listen_port, a.credential_state, endpoint, hosts, route, repos, project=project) as srv:
         srv.serve_forever()
 
 

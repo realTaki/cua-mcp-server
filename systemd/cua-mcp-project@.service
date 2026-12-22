@@ -1,0 +1,15 @@
+[Unit]
+Description=CUA scoped research diagnostics MCP (%i; opt-in)
+After=cua-mcp-proxy.service
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/cua-mcp-server/projects/%i/runtime.env
+ExecStart=%h/.local/share/cua-mcp-server/gateway-venv/bin/python -I %h/.local/share/cua-mcp-server/repo/diagnostics/server.py --listen-port ${CUA_PROJECT_PORT} --topology %h/.config/cua-mcp-server/projects/%i/topology.json --credential-state %t/cua-mcp-project-%i/credential.json
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

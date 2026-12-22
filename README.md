@@ -53,24 +53,33 @@ OAuth callback: https://mcp.example.net:8443/oauth2/callback
 
 ## Connect a client
 
-- **Gemini app:** Open Custom Connected Apps in Gemini on the web and enter your deployment's HTTPS MCP URL. After setup, eligible accounts can use the connected app on Gemini web and mobile. See [Google's setup and eligibility requirements](https://support.google.com/gemini/answer/17209137); account and region restrictions apply.
+- **Gemini Apps:** In the web app, add your deployment's HTTPS MCP URL as a custom connected app. The reference Pomerium configuration advertises OAuth Dynamic Client Registration (DCR). For eligible accounts, Google's setup uses DCR when available; manual client credentials are a fallback. Verify browser sign-in and tool discovery with the target account. See [Google's setup and eligibility requirements](https://support.google.com/gemini/answer/17209137).
 - **Claude:** Add the deployment's HTTPS MCP URL as a custom connector where that feature is available.
 - **Other remote MCP clients:** Use the same URL if the client supports Streamable HTTP and the deployment's OAuth flow. Verify authorization, tool discovery, and tool results for the client you intend to use; compatibility is not assumed for every MCP client.
+
+The regular OAuth gateway uses browser authorization. It does not offer the
+RFC 8628 device grant. See [OAuth compatibility and device authorization](docs/oauth-device-compatibility.md)
+for the offline metadata check and the requirements for a separate headless
+pilot.
 
 ### Google Labs Co-Scientist Workbench (CSW)
 
 Workbench is separate from Gemini Apps. The integration tested here uses a
 Python MCP client in a Workbench project, not a native Workbench connector.
-Ask the operator for the dedicated HTTPS MCP endpoint and a short-lived
-credential scoped to that endpoint. The initial pilot exposes only `ping`.
-An operator can configure `repo_status` to inspect approved checkouts. Neither
-capability exposes the regular gateway's shell, desktop, or file tools.
+The initial `Test1` profile covers diagnostics. A separate, opt-in project
+profile serves only one pinned project under a different credential, route,
+and backend instance. Neither profile exposes the regular gateway's general
+shell, desktop, or file tools.
 
 1. In Workbench, open **Settings → Credentials → Add credential → Custom**.
    Enter the endpoint's exact host as **Domain** (for example,
    `mcp.example.invalid`, without a scheme or path), choose
    **Authorization: Bearer**, and enter only the credential value. Credential
-   injection matches the host; the server, not this setting, limits tool access.
+   injection matches the host, not the path. Set up a separate approved
+   hostname for the project grant when both credentials must be active in
+   Workbench. If the operator intentionally shares one hostname, use one
+   matching active credential at a time and verify the intended profile
+   before any tool call. The server limits tool access.
 2. Put [`scripts/workbench_mcp.py`](scripts/workbench_mcp.py) in the project
    Files area, or use it directly from a checkout available to the project.
    Adjust the command's script path if you saved it outside `scripts/`.
@@ -79,13 +88,18 @@ capability exposes the regular gateway's shell, desktop, or file tools.
    set the Authorization header. Keep credentials in Workbench Credentials,
    not in scripts, project files, prompts, or logs.
 3. Replace the example endpoint and origin with the operator-approved pair.
-   Use `list` to discover the tools and their input schemas. For the
-   ping-only pilot, `ping` runs only when the complete catalog is exactly
-   `ping`. On a repository-enabled endpoint, use a named `call` instead.
+   Use `list` to discover the current tool names and input schemas. The
+   CLI invokes only a specifically allowed name; read its schema before
+   passing input.
+
+#### Test1 diagnostics
+
+The fixed `ping` command requires a catalog containing only `ping`.
+For a repository-enabled diagnostics route, use a named `call` instead.
 
 ```bash
-MCP_ENDPOINT='https://mcp.example.invalid/mcp/diagnostics'
-MCP_ORIGIN='https://mcp.example.invalid'
+MCP_ENDPOINT='https://diagnostics.example.invalid/workbench-readonly/mcp'
+MCP_ORIGIN='https://diagnostics.example.invalid'
 
 python3 scripts/workbench_mcp.py --endpoint "$MCP_ENDPOINT" --allowed-origin "$MCP_ORIGIN" list
 python3 scripts/workbench_mcp.py --endpoint "$MCP_ENDPOINT" --allowed-origin "$MCP_ORIGIN" ping
@@ -106,31 +120,120 @@ python3 scripts/workbench_mcp.py --endpoint "$MCP_ENDPOINT" --allowed-origin "$M
 
 The pilot verified `initialize` (HTTP 200), `notifications/initialized` (202),
 `tools/list` (200, only `ping`), and `ping` (200, both configured Spaces healthy)
-through the managed proxy. This verifies the scoped pilot during its credential
-window, not automatic refresh or access to the full CUA tool catalog.
+through the managed proxy with a prototype client. The packaged CLI implements
+that same sequence and is covered by offline tests. A separate `repo_status` workflow was saved and read back; the recorded
+Test1 run did not exercise that workflow, automatic credential renewal, or the
+full gateway.
+
+#### Separate project profile
+
+An operator can set up [the opt-in project profile](diagnostics/project-profile.md)
+for one private checkout at a reviewed revision. Ask for the dedicated endpoint
+and its own permission grant. The default project profile exposes four tools:
+`repo_status`, `read_project_source`, `read_project_artifact`, and
+`verify_lean`. Named excerpts and receipts are operator-selected. A runner's
+real path and expected digest belong in the operator's protected configuration;
+the documented example contains only placeholders.
+
+In the authorized project, first list the catalog and verify that it matches
+the grant. The following commands use a fictional endpoint and artifact
+names; use the names present in your project's tool schemas.
+
+```bash
+MCP_ENDPOINT='https://project.example.invalid/workbench-project/mcp'
+MCP_ORIGIN='https://project.example.invalid'
+project_mcp() {
+  python3 scripts/workbench_mcp.py --endpoint "$MCP_ENDPOINT" --allowed-origin "$MCP_ORIGIN" --timeout 30 "$@"
+}
+project_mcp list
+project_mcp call repo_status --allow-tool repo_status --arguments '{}'
+project_mcp call read_project_source --allow-tool read_project_source --arguments '{"name":"proof-excerpt"}'
+project_mcp call read_project_artifact --allow-tool read_project_artifact --arguments '{"name":"audit-receipt"}'
+```
+
+With the operator's explicit approval for this project's proof check, run
+`project_mcp call verify_lean --allow-tool verify_lean --arguments '{}'`.
+The first call starts a fixed runner; subsequent calls read its status for
+that project instance. A returned job ID is a start receipt. Accept the check
+only after terminal state `exited`, exit code 0, and readback of the approved
+receipt for that revision. Preserve responses inside the authorized project.
+
+#### Owner-only candidate submission and verification
+
+The project can optionally add `submit_lean_candidate` and
+`verify_lean_candidate`. They are available only on the project worker that
+holds the pinned checkout and owner-only artifact directory. Before enabling
+the slot, the operator must run the reviewed runner in its actual isolated
+service context and pin the successful admission receipt for the exact
+revision. Admission includes strict Lean checks and evidence of a separate
+network namespace with only loopback and checked mount restrictions.
+The runner, repository path, admission receipt, and grant are private
+operator configuration. See the [candidate slot prerequisites](diagnostics/project-profile.md#optional-one-candidate-submission).
+
+Use the same `project_mcp` helper and confirm both names are listed. Save only
+the proof term, using the fixed name from the project's tool schema. For
+example, an isolated test slot configured for a trivial reflexivity theorem
+could use this private `candidate-arguments.json`:
+
+```json
+{"name":"example-theorem","proof":"by\n  rfl"}
+```
+
+Submit via stdin so the proof is not part of the process arguments or shell
+history:
+
+```bash
+project_mcp call submit_lean_candidate --allow-tool submit_lean_candidate \
+  --arguments-stdin < candidate-arguments.json
+```
+
+The accepted response includes `revision` and the proof's `sha256`. The
+one-candidate slot accepts an identical retry, not replacement text. Create
+`candidate-verification-arguments.json` with exactly two fields: the same
+`name` and the actual `sha256` returned by submission. Then call:
+
+```bash
+project_mcp call verify_lean_candidate --allow-tool verify_lean_candidate \
+  --arguments-stdin < candidate-verification-arguments.json
+```
+
+Poll the verification command with the same digest. Report verified only when a
+terminal `verified` receipt binds the candidate, generated source digest and
+expected revision, and confirms strict checking, network isolation and the
+allowed axiom policy. A submission acknowledgment or a `running` result
+is not a proof. Keep both JSON files and the receipt inside the authorized
+private project. This profile does not change the ordinary OAuth or Test1
+route and does not push or merge changes.
 
 #### Reuse as a Workbench workflow
 
-If your Workbench build shows **Settings → Workflows → New workflow**, create
-one and paste the instructions below. You can also use project-level agent
-instructions if available, or paste them into a project chat. Replace the
-example endpoint and origin; keep the credential in **Settings → Credentials**.
+If **Settings → Workflows** is available, save one workflow in the intended
+project. Otherwise use project agent instructions when offered, or paste
+the same prompt into the project's chat. Keep the credential in **Settings →
+Credentials** and replace the endpoint and exact origin in the prompt.
 
 ```text
-Use the project copy of scripts/workbench_mcp.py. Set --endpoint to
-https://mcp.example.invalid/mcp/diagnostics and --allowed-origin to
-https://mcp.example.invalid (replace both examples with the values approved by
-my operator). Let Workbench's managed proxy supply the credential.
+Use the project copy of scripts/workbench_mcp.py with the project's
+operator-approved endpoint and exact HTTPS origin. Let Workbench's managed
+proxy supply the matching credential. Run list and compare the reported
+catalog with the approved profile.
 
-For an Oracle repository check, run list. If repo_status is present, run
-`call repo_status --allow-tool repo_status --arguments '{}'` with a 30-second
-client timeout. Report the configured host and repo labels, branch, HEAD, clean
-or dirty status, and cached versus fresh remote comparison separately. If the
-tool is absent, the grant expired, or a host or remote reports unavailable,
-say which evidence is missing. Do not guess from ping or try fallback tools.
+For Test1 connectivity, use the fixed ping only if the catalog is exactly
+ping and the task is a connectivity check. For a repository task, select
+repo_status only if present, and label cached and fresh remote facts separately.
 
-For connectivity only, run the CLI's fixed ping when the catalog is exactly
-ping, or `call ping --allow-tool ping --arguments '{}'` if explicitly allowed.
+In an approved project profile, read only the named excerpt or receipt needed
+for the task. Start verify_lean only when the operator authorizes this specific
+project and validation. Record the exact revision and terminal result, then
+read the named receipt before reporting a successful proof check.
+
+If the operator explicitly authorized a candidate assignment and both
+candidate tools appear, submit only the fixed theorem's proof term as JSON
+on stdin. Verify exactly the returned revision and candidate digest, and
+report only the terminal receipt fields produced by the tool; accepted or
+running is progress, not proof verification. Keep source and receipts in the
+private project. If an expected tool or grant is absent, report the missing
+step.
 ```
 
 ## Operating the gateway
