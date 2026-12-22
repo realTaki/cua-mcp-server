@@ -176,6 +176,63 @@ provides a concrete reference for checking a separately provisioned issuer:
   integrated only when its token returns the two fixed repository rows and a
   token for a different audience is rejected by that resource.
 
+## Optional protected resource for device-authorized repository checks
+
+The [resource server](../diagnostics/device_resource.py) implements the resource
+half of this integration, not the issuer. It is off by default: installing the
+repository neither creates an issuer nor starts a listener. If an operator opts
+in, start it separately with the gateway's pinned Python environment:
+
+```sh
+python diagnostics/device_resource.py --config "$PRIVATE_DIR/device-resource.json" \
+  --secret-file "$PRIVATE_DIR/introspection.json" --topology "$PRIVATE_DIR/device-topology.json" \
+  --port "$UNUSED_LOOPBACK_PORT"
+```
+
+Each JSON file must be owner/root-owned, 0400 or 0600; keep their directory
+owner-only. Example policy (substitute private settings outside Git):
+
+```json
+{
+  "resource": "https://diagnostics.example.invalid/device-diagnostics/mcp",
+  "issuer": "https://identity.example.invalid/realms/demo",
+  "introspection_url": "https://identity.example.invalid/realms/demo/protocol/openid-connect/token/introspect",
+  "introspection_client_id": "diagnostic-verifier",
+  "device_client_id": "public-cli",
+  "subjects": ["REPLACE_WITH_APPROVED_STABLE_SUBJECT"]
+}
+```
+
+The secret file contains just the introspection client's `client_secret`
+value under a JSON key of that name. This deliberately narrow Basic profile
+accepts URL-unreserved characters in the confidential client ID and secret.
+Use a dedicated topology in the existing diagnostics format with its exact
+`path` set to `/device-diagnostics/mcp` and exactly two registered repository
+targets. No caller selects a host, path or shell command. The listener binds
+only to loopback. Separately configure HTTPS ingress for the exact resource
+and its path-qualified [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)
+metadata only after normal operator approval.
+
+Each request verifies token activity using the configured
+[RFC 7662](https://www.rfc-editor.org/rfc/rfc7662) issuer introspection
+endpoint, over TLS with no ambient proxy, redirects, or token cache. Configure
+the issuer to return the exact `iss`, single resource `aud`, allowed `sub`,
+device `client_id`, `scope=repo:read`, `token_type=Bearer`, and future
+integer `exp`. Supplied `nbf` and `iat` must also be valid. Other provider
+profiles may omit appropriate-but-optional RFC fields; this deployment
+intentionally requires them. Reject all other scopes rather than accepting
+a token intended for broader operations. The only MCP tool is zero-argument
+`repo_status`. Revocation takes effect when the issuer's introspection starts
+reporting the token inactive; stop the separate listener or close its route
+to disable the profile. The regular OAuth gateway and Workbench credentials
+are independent.
+
+Offline tests use the real FastMCP HTTP app, synthetic issuer responses and
+two fixture repositories. They cover discovery, anonymous 401, authenticated
+catalog/call, identity and scope checks, provider failure, and revocation.
+A production sign-in, issuer policy, and live repository read require separate
+operator configuration and evidence.
+
 ## Non-production acceptance gates
 
 1. The old route still rejects anonymous requests, serves its original PRM,

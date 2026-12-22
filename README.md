@@ -60,6 +60,7 @@ OAuth callback: https://mcp.example.net:8443/oauth2/callback
 The regular OAuth gateway uses browser authorization. It does not offer the
 RFC 8628 device grant. See [OAuth compatibility and device authorization](docs/oauth-device-compatibility.md)
 for the metadata check, the [headless CLI](scripts/device_mcp.py), and the
+[opt-in resource verifier](diagnostics/device_resource.py) for two fixed repository reports. The guide covers
 operator prerequisites for a separate device-enabled issuer, including the optional
 `--device-pkce-s256` profile for device endpoints that enforce S256.
 
