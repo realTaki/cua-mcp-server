@@ -169,6 +169,31 @@ class RemoteFixture(unittest.TestCase):
             digest=hashlib.sha256(a.read_bytes()).hexdigest()
             self.assertEqual(remote("artifact",{"path":"audit.txt","sha256":digest})["text"],"fixed validation receipt\n")
             self.assertEqual(remote("artifact",{"path":"audit.txt","sha256":"0"*64})["state"],"unavailable")
+            # Use the real fixed helper and the real native-frame parser on
+            # worst-case UTF-8, escaped quotes/backslashes, and control data.
+            for sample in ("测"*4000, "\x00"*12000, ('"\\'*6000), "x"*12000, "🦜"*3000):
+                data=sample.encode("utf-8")
+                self.assertEqual(len(data),12000)
+                (repo/"Proof.lean").write_bytes(data)
+                git("add","Proof.lean"); git("commit","-qm","Boundary fixture")
+                commit=git("rev-parse","HEAD").strip()
+                a.write_bytes(data)
+                for kind,spec in (("source",{"path":"Proof.lean","first_line":1,"last_line":1}),
+                                  ("artifact",{"path":"audit.txt","sha256":hashlib.sha256(data).hexdigest()})):
+                    proc=subprocess.run([sys.executable,"-I","-c",kit["REMOTE_HELPER"],kind,str(repo),commit,
+                                         str(root),json.dumps(spec)],check=True,timeout=12,capture_output=True)
+                    self.assertFalse(proc.stderr)
+                    framed=proc.stdout+b"[exit 0]"
+                    self.assertLessEqual(len(framed),16000)
+                    row=kit["_find"]({"content":[{"text":framed.decode()}]},
+                                     lambda x:x.get("probe")=="cua-project-v1",space_bash=True)
+                    self.assertEqual(row["state"],"ok")
+                    self.assertEqual(kit["_read_text"](row),sample)
+                    if "\x00" in sample or sample.startswith('"'):
+                        self.assertIn("text_b85",row)
+            for bad in ({"text":"x","text_b85":"00"},{"text_b85":"é"},{"text_b85":"0"},
+                        {"text":"x"*12001},{"text_b85":"0"*15001}):
+                self.assertIsNone(kit["_read_text"](bad))
             (root/"alias").symlink_to(a)
             self.assertEqual(remote("artifact",{"path":"alias","sha256":digest})["state"],"unavailable")
 

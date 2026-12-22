@@ -1,5 +1,7 @@
 """Opt-in, credential-audience-bound tooling for one fixed research checkout."""
 import asyncio
+import base64
+import hashlib
 import json
 import re
 import runpy
@@ -106,7 +108,7 @@ def check_arguments(name, args, p):
 # It uses git object reads, O_NOFOLLOW for artifacts, and a digest-pinned local
 # executable for the only mutating operation (a bounded isolated proof build).
 REMOTE_HELPER = r"""
-import fcntl, hashlib, json, os, re, stat, subprocess, sys
+import base64, fcntl, hashlib, json, os, re, stat, subprocess, sys
 operation, repo, revision, root, selection = sys.argv[1:]
 spec = json.loads(selection)
 env = {"HOME":"/nonexistent","PATH":"/usr/bin:/bin","LC_ALL":"C","GIT_CONFIG_NOSYSTEM":"1","GIT_CONFIG_GLOBAL":"/dev/null","GIT_OPTIONAL_LOCKS":"0","GIT_TERMINAL_PROMPT":"0","GIT_ASKPASS":"/bin/false"}
@@ -180,7 +182,17 @@ try:
     elif operation=="artifact": out=fileartifact()
     elif operation=="verify": verify(); raise ValueError()
     else: raise ValueError()
-    print(json.dumps({"probe":"cua-project-v1",**out},separators=(",",":")))
+    packet={"probe":"cua-project-v1",**out}
+    def wire(): return json.dumps(packet,ensure_ascii=False,separators=(",",":"))
+    frame=wire()
+    # CUA keeps only the final 16,000 characters of stdout. Bound UTF-8 bytes
+    # too, reserving room for the wire status. In the worst case 12,000 input
+    # bytes encode as 15,000 JSON-safe Base85 characters, in one fixed read.
+    if len(frame.encode("utf-8"))>15980:
+        packet["text_b85"]=base64.b85encode(packet.pop("text").encode("utf-8")).decode("ascii")
+        frame=wire()
+    if len(frame.encode("utf-8"))>15980: raise ValueError()
+    print(frame)
 except (OSError,ValueError,UnicodeError,subprocess.SubprocessError) as e:
     if operation=="verify":
         print("Fixed Lean runner prerequisite failed",file=sys.stderr)
@@ -225,6 +237,23 @@ def _view(result):
             "structuredContent":getattr(result,"structured_content",None),"data":getattr(result,"data",None)}
 
 
+def _read_text(row):
+    """Normalize the two fixed internal encodings to the public UTF-8 text."""
+    try:
+        if "text_b85" in row:
+            s=row["text_b85"]
+            if "text" in row or type(s) is not str or len(s)>15000:
+                return None
+            raw=base64.b85decode(s)
+            if len(raw)>MAX_RESULT or base64.b85encode(raw).decode("ascii")!=s:
+                return None
+            return raw.decode("utf-8")
+        text=row.get("text")
+        return text if type(text) is str and len(text.encode("utf-8"))<=MAX_RESULT else None
+    except (ValueError, UnicodeError):
+        return None
+
+
 def _jobinfo(x):
     return type(x.get("job")) is str and JOB.fullmatch(x["job"]) and x.get("state") in (
         "running","exited","cancelled","timed_out","lost")
@@ -257,16 +286,17 @@ async def _inner(srv, name, args):
         spec=p["sources" if source else "artifacts"][args["name"]]
         call = {"space":space,"command":_command("source" if source else "artifact",p,repo,spec),"timeout":12}
         raw=_find(_view(await native.call_tool("space_bash",call)),lambda x:x.get("probe")=="cua-project-v1",space_bash=True)
-        if (raw is None or raw.get("state")!="ok" or raw.get("revision")!=p["revision"] or
-                type(raw.get("text")) is not str or len(raw["text"].encode("utf-8"))>MAX_RESULT):
+        text=None if raw is None else _read_text(raw)
+        if raw is None or raw.get("state")!="ok" or raw.get("revision")!=p["revision"] or text is None:
             return {"state":"unavailable","revision":p["revision"]}
+        raw["text"]=text
         if source:
             sha=raw.get("git_blob")
             if (type(sha) is not str or not SHA.fullmatch(sha) or raw.get("first_line")!=spec["first_line"] or
                     type(raw.get("last_line")) is not int or not spec["first_line"]<=raw["last_line"]<=spec["last_line"]):
                 return {"state":"unavailable","revision":p["revision"]}
             return {k:raw[k] for k in ("state","revision","git_blob","first_line","last_line","text")}
-        if raw.get("sha256")!=spec["sha256"]:
+        if raw.get("sha256")!=spec["sha256"] or hashlib.sha256(text.encode("utf-8")).hexdigest()!=spec["sha256"]:
             return {"state":"unavailable","revision":p["revision"]}
         return {k:raw[k] for k in ("state","revision","sha256","text")}
 

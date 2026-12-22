@@ -50,6 +50,16 @@ class DiagnosticsTests(unittest.TestCase):
   self.assertTrue(has_exact_hostname({"content":[{"text":"example-primary\n"}]},"example-primary"))
   self.assertFalse(has_exact_hostname({"content":[{"text":"example-primary-wrong"}]},"example-primary"))
   self.assertFalse(has_exact_hostname({"arbitrary":"example-primary"},"example-primary"))
+ def test_hostname_only_from_good_stdout(self):
+  host="example-primary"
+  for text in (host+"\n[exit 0]",host+"\r\n[exit 0]\r\n"):
+   self.assertTrue(has_exact_hostname({"content":[{"text":text}]},host))
+  for text in (host+"\n[exit 1]","[stderr]\n"+host+"\n[exit 0]",
+               host+"\n[signal 9]",host+"\nextra\n[exit 0]"):
+   self.assertFalse(has_exact_hostname({"content":[{"text":text}],"data":host},host))
+  for bad in ({"stdout":host,"exit_code":1},{"stdout":host,"stderr":"bad"},
+              {"stdout":host,"signal":9},{"stdout":host,"exit_code":False}):
+   self.assertFalse(has_exact_hostname(bad,host))
  def test_protocol_tools_and_no_unrestricted_dispatch(self):
   import io, json
   class Fake:

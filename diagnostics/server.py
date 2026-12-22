@@ -136,22 +136,32 @@ def allowed(headers, credential_path, now, *, audience=None):
         return False
 
 
-def has_exact_hostname(x, expected):
-    if isinstance(x, str):
-        if any(line.strip() == expected for line in x.splitlines()):
+def has_exact_hostname(x, expected, depth=0):
+    """Check stdout, not incidental lines in diagnostic stderr or failed output."""
+    if depth > 8:
+        return False
+    if type(x) is str and len(x) < 16384:
+        stdout = x.rstrip("\r\n").removesuffix("\n[exit 0]").rstrip("\r\n")
+        if stdout == expected:
             return True
         try:
-            j = json.loads(x)
-        except (ValueError, UnicodeError):
+            frame = json.loads(x)
+        except (ValueError, RecursionError):
             return False
-        return not isinstance(j, str) and has_exact_hostname(j, expected)
-    if isinstance(x, dict):
-        return any(has_exact_hostname(v, expected) for k, v in x.items()
-                   if k in ("content", "structuredContent", "text", "stdout", "output", "result", "data", "value"))
-    if isinstance(x, list):
-        return any(has_exact_hostname(v, expected) for v in x)
+        return not isinstance(frame, str) and has_exact_hostname(frame, expected, depth+1)
+    if type(x) is dict:
+        if (x.get("stderr") or x.get("signal") or x.get("is_error") or
+                any(type(x[k]) is not int or x[k] != 0
+                    for k in ("exit_code", "returncode") if k in x)):
+            return False
+        # The first nonempty authoritative view wins. Never fall through from
+        # an explicit failing stderr/exit frame to an SDK's convenience mirror.
+        for k in ("content", "structuredContent", "stdout", "text", "output", "result", "data", "value"):
+            if k in x and x[k] is not None and x[k] != []:
+                return has_exact_hostname(x[k], expected, depth+1)
+    if type(x) is list and len(x) == 1:
+        return has_exact_hostname(x[0], expected, depth+1)
     return False
-
 
 async def verified_native_hostnames(endpoint, hosts):
     # No caller input reaches this function or this request. Never forward an Authorization
