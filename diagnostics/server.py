@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from fastmcp import Client
 
 MAX_TTL = 900
+MAX_TEST1_RENEWAL = 30 * 86400
 MAX_BODY = 16384
 PROTOCOLS = ("2025-06-18", "2025-03-26")
 BEARER = re.compile(r"[A-Za-z0-9_-]{43,128}", re.ASCII)
@@ -107,7 +108,14 @@ def topology(path, *, include_project=False):
     return (endpoint, hosts, route, repos, project) if include_project else (endpoint, hosts, route, repos)
 
 
-def allowed(headers, credential_path, now, *, audience=None):
+def validate_test1_renewal(enabled, route, hosts, repos, project):
+    if enabled and (project is not None or route != "/workbench-readonly/mcp"
+                    or len(hosts) != 2 or set(repos) != set(hosts)
+                    or len({r["label"] for r in repos.values()}) != 2):
+        raise ValueError("Credential renewal belongs only to the fixed two-repository Test1 route.")
+
+
+def allowed(headers, credential_path, now, *, audience=None, test1_renewal=False):
     # One RFC 6750 credential, never cookies, URLs, ambient identity headers or logs.
     rows = headers.get_all("Authorization", [])
     if len(rows) != 1:
@@ -120,7 +128,10 @@ def allowed(headers, credential_path, now, *, audience=None):
         expected = {"sha256", "issued_at", "expires_at"}
         if audience is not None:
             expected.add("audience")
-        if type(state) is not dict or set(state) != expected:
+        if type(state) is not dict:
+            return False
+        renewed = test1_renewal and audience is None and set(state) == expected | {"renewal"}
+        if not renewed and set(state) != expected:
             return False
         if audience is not None and state.get("audience") != audience:
             return False
@@ -129,7 +140,18 @@ def allowed(headers, credential_path, now, *, audience=None):
             return False
         if type(issued) is not int or type(expires) is not int:
             return False
-        if not (issued <= now < expires and expires - issued <= MAX_TTL):
+        if renewed:
+            # An explicit operator-issued renewal is separate from the original lease;
+            # the original issuance/expiration record is immutable. No client refresh.
+            grant = state["renewal"]
+            if (type(grant) is not dict or set(grant) != {"profile", "authorized_at", "expires_at"}
+                    or grant["profile"] != "test1" or type(grant["authorized_at"]) is not int
+                    or type(grant["expires_at"]) is not int
+                    or not 0 < expires - issued <= MAX_TTL
+                    or not expires <= grant["authorized_at"] <= now < grant["expires_at"]
+                    or not 0 < grant["expires_at"] - grant["authorized_at"] <= MAX_TEST1_RENEWAL):
+                return False
+        elif not (issued <= now < expires and expires - issued <= MAX_TTL):
             return False
         return hmac.compare_digest(hashlib.sha256(token.encode("ascii")).hexdigest(), digest)
     except (OSError, ValueError, UnicodeError, RecursionError):
@@ -279,7 +301,9 @@ def heartbeat(server, now):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port, credential_path, endpoint, hosts, route, repos, clock=time.time, *, project=None, owner_auth=None):
+    def __init__(self, port, credential_path, endpoint, hosts, route, repos, clock=time.time, *, project=None, owner_auth=None, test1_renewal=False):
+        validate_test1_renewal(test1_renewal, route, hosts, repos, project)
+        self.test1_renewal = test1_renewal
         self.project, self.project_kit = project if project is not None else (None, None)
         self.project_lock = threading.Lock()
         self.project_attempted = False
@@ -368,6 +392,8 @@ class Handler(BaseHTTPRequestHandler):
         if owner_token:
             permitted = owner_cfg(self.headers, now) if owner_cfg is not None else None
             authenticated = permitted is not None
+        elif project is None and getattr(srv, "test1_renewal", False):
+            authenticated = allowed(self.headers, srv.credential_path, now, test1_renewal=True)
         else:
             authenticated = (allowed(self.headers, srv.credential_path, now, audience=project["audience"]) if project else
                              allowed(self.headers, srv.credential_path, now))
@@ -442,6 +468,8 @@ def main():
     p.add_argument("--topology", required=True, help="Private local diagnostic topology JSON.")
     p.add_argument("--owner-credential-state", help="Opt in to a separate scoped owner verifier.")
     p.add_argument("--owner-resource", help="Exact HTTPS resource bound in the operator enrollment.")
+    p.add_argument("--test1-renewal", type=int, choices=(0, 1), default=0,
+                   help="Explicitly enable operator-issued renewal records only for fixed Test1.")
     a = p.parse_args()
     if bool(a.owner_credential_state) != bool(a.owner_resource):
         p.error("Specify both owner-credential options, or neither.")
@@ -467,7 +495,8 @@ def main():
             raise ValueError("The owner state must be separate from the legacy verifier.")
         def owner_auth(headers, now):
             return kit["authorize"](headers, a.owner_credential_state, binding, now)
-    with Server(a.listen_port, a.credential_state, endpoint, hosts, route, repos, project=project, owner_auth=owner_auth) as srv:
+    with Server(a.listen_port, a.credential_state, endpoint, hosts, route, repos, project=project, owner_auth=owner_auth,
+                test1_renewal=bool(a.test1_renewal)) as srv:
         srv.serve_forever()
 
 
