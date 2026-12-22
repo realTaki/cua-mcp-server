@@ -1,0 +1,18 @@
+{
+  "path": "/mcp/diagnostics",
+  "native_mcp_url": "http://127.0.0.1:18000/mcp",
+  "hosts": {
+    "primary": "example-primary",
+    "worker": "example-worker"
+  },
+  "repositories": {
+    "primary": {
+      "label": "gateway",
+      "path": "/srv/projects/example-gateway"
+    },
+    "worker": {
+      "label": "analysis",
+      "path": "/srv/projects/example-analysis"
+    }
+  }
+}

@@ -4,6 +4,8 @@ CUA MCP Server gives authorized clients such as Claude and the Gemini app access
 
 This repository contains a FastMCP gateway, a file-transfer service, and operator configuration for one deployment pattern. The checked-in configuration is a template. Put actual deployment values in an owner-only local .env outside the checkout.
 
+Supported clients include **Claude**, the **Gemini app**, and **[Google Labs Co-Scientist Workbench (CSW)](https://labs.google/science/)** via the supplied MCP client. CSW has been verified against the initial dedicated two-host `ping` pilot via the managed HTTPS proxy. The scoped backend can also expose `repo_status` for fixed registered checkouts when configured. The regular OAuth gateway remains the entry point for the full CUA tool set.
+
 ## Architecture
 
 ```text
@@ -55,6 +57,82 @@ OAuth callback: https://mcp.example.net:8443/oauth2/callback
 - **Claude:** Add the deployment's HTTPS MCP URL as a custom connector where that feature is available.
 - **Other remote MCP clients:** Use the same URL if the client supports Streamable HTTP and the deployment's OAuth flow. Verify authorization, tool discovery, and tool results for the client you intend to use; compatibility is not assumed for every MCP client.
 
+### Google Labs Co-Scientist Workbench (CSW)
+
+Workbench is separate from Gemini Apps. The integration tested here uses a
+Python MCP client in a Workbench project, not a native Workbench connector.
+Ask the operator for the dedicated HTTPS MCP endpoint and a short-lived
+credential scoped to that endpoint. The initial pilot exposes only `ping`.
+An operator can configure `repo_status` to inspect approved checkouts. Neither
+capability exposes the regular gateway's shell, desktop, or file tools.
+
+1. In Workbench, open **Settings → Credentials → Add credential → Custom**.
+   Enter the endpoint's exact host as **Domain** (for example,
+   `mcp.example.invalid`, without a scheme or path), choose
+   **Authorization: Bearer**, and enter only the credential value. Credential
+   injection matches the host; the server, not this setting, limits tool access.
+2. Put [`scripts/workbench_mcp.py`](scripts/workbench_mcp.py) in the project
+   Files area, or use it directly from a checkout available to the project.
+   Adjust the command's script path if you saved it outside `scripts/`.
+   Run it through Workbench's managed HTTPS proxy. The proxy adds the
+   configured credential for the matching host; the CLI does not read it or
+   set the Authorization header. Keep credentials in Workbench Credentials,
+   not in scripts, project files, prompts, or logs.
+3. Replace the example endpoint and origin with the operator-approved pair.
+   Use `list` to discover the tools and their input schemas. For the
+   ping-only pilot, `ping` runs only when the complete catalog is exactly
+   `ping`. On a repository-enabled endpoint, use a named `call` instead.
+
+```bash
+MCP_ENDPOINT='https://mcp.example.invalid/mcp/diagnostics'
+MCP_ORIGIN='https://mcp.example.invalid'
+
+python3 scripts/workbench_mcp.py --endpoint "$MCP_ENDPOINT" --allowed-origin "$MCP_ORIGIN" list
+python3 scripts/workbench_mcp.py --endpoint "$MCP_ENDPOINT" --allowed-origin "$MCP_ORIGIN" ping
+```
+
+For an operator-approved repository check, `list` must include `repo_status`.
+Call it by exact name with no arguments. It reports each configured repository's
+branch, full revision, clean flag, tracked and untracked counts, and cached
+`origin/main` where available. Only an explicitly configured public GitHub
+repository can supply an anonymous fresh remote comparison. A null value means
+unknown, not equal. This tool cannot browse files, take a path or command, or
+write to Git.
+
+```bash
+python3 scripts/workbench_mcp.py --endpoint "$MCP_ENDPOINT" --allowed-origin "$MCP_ORIGIN" --timeout 30 \
+  call repo_status --allow-tool repo_status --arguments '{}'
+```
+
+The pilot verified `initialize` (HTTP 200), `notifications/initialized` (202),
+`tools/list` (200, only `ping`), and `ping` (200, both configured Spaces healthy)
+through the managed proxy. This verifies the scoped pilot during its credential
+window, not automatic refresh or access to the full CUA tool catalog.
+
+#### Reuse as a Workbench workflow
+
+If your Workbench build shows **Settings → Workflows → New workflow**, create
+one and paste the instructions below. You can also use project-level agent
+instructions if available, or paste them into a project chat. Replace the
+example endpoint and origin; keep the credential in **Settings → Credentials**.
+
+```text
+Use the project copy of scripts/workbench_mcp.py. Set --endpoint to
+https://mcp.example.invalid/mcp/diagnostics and --allowed-origin to
+https://mcp.example.invalid (replace both examples with the values approved by
+my operator). Let Workbench's managed proxy supply the credential.
+
+For an Oracle repository check, run list. If repo_status is present, run
+`call repo_status --allow-tool repo_status --arguments '{}'` with a 30-second
+client timeout. Report the configured host and repo labels, branch, HEAD, clean
+or dirty status, and cached versus fresh remote comparison separately. If the
+tool is absent, the grant expired, or a host or remote reports unavailable,
+say which evidence is missing. Do not guess from ping or try fallback tools.
+
+For connectivity only, run the CLI's fixed ping when the catalog is exactly
+ping, or `call ping --allow-tool ping --arguments '{}'` if explicitly allowed.
+```
+
 ## Operating the gateway
 
 On the gateway host, copy the example to a private location before enabling services:
@@ -86,6 +164,16 @@ systemctl --user restart cua-mcp-proxy
 ```
 
 If the daemon is already available locally, Claude can connect over stdio without the public ingress: `claude mcp add cua -- cua daemon mcp`.
+
+### Optional diagnostic server for Workbench
+
+The Workbench backend is separate from the standard OAuth gateway and is off by default. It exposes argument-free `ping` and, when configured, argument-free `repo_status` on a dedicated HTTPS route. Checks are limited to fixed registered Spaces and operator-selected repositories. It exposes no general tool router, command input, file operations, or desktop control.
+
+Run [`diagnostics/server.py`](diagnostics/server.py) from this checkout with a dedicated loopback port and two private files outside Git: a mode-`0600` copy of [the topology example](diagnostics/topology.example.json) passed as `--topology`, and a mode-`0400` or `0600` credential-state file passed as `--credential-state`. The topology sets the deployment's exact route, local native MCP URL, and Space-to-alias map. The optional `repositories` map enables `repo_status` for one exact absolute checkout path per selected Space. Its labels are the only repository names returned. If a repository is intentionally public, `public_github` may specify its `owner/repo` slug for a credential-free `main` lookup. The backend never accepts repository paths from Workbench and returns no file names. The credential state contains only the provisioned token's SHA-256 digest and its `issued_at` and `expires_at` Unix timestamps, not the token itself. The relay enforces a maximum lifetime of 15 minutes. Put the bearer value only in the intended client's secure credential store.
+
+The optional [systemd unit](systemd/cua-mcp-diagnostics.service) uses the installer's canonical-checkout link and reads `CUA_DIAGNOSTICS_PORT` and `CUA_DIAGNOSTICS_CREDENTIAL_STATE` from an operator-owned `diagnostics.env` in the private config directory. The regular installer does not enable this unit.
+
+Route exactly that path from the TLS ingress to this loopback service, without changing the normal MCP route or its OAuth. Check for HTTP `401` without a credential and a catalog limited to `ping` and, if configured, `repo_status` after authentication. Do not expose this relay as a substitute for the full CUA gateway.
 
 ## Transfer files without passing them through the model
 

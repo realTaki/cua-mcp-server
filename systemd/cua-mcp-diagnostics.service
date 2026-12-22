@@ -1,0 +1,15 @@
+[Unit]
+Description=CUA read-only diagnostics MCP (optional)
+After=cua-mcp-proxy.service
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/cua-mcp-server/diagnostics.env
+ExecStart=%h/.local/share/cua-mcp-server/gateway-venv/bin/python -I %h/.local/share/cua-mcp-server/repo/diagnostics/server.py --listen-port ${CUA_DIAGNOSTICS_PORT} --topology %h/.config/cua-mcp-server/diagnostics-topology.json --credential-state ${CUA_DIAGNOSTICS_CREDENTIAL_STATE}
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target
