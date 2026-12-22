@@ -95,7 +95,12 @@ shell, desktop, or file tools.
 For a persistent Workbench vault slot, operators can explicitly enable the
 [scoped owner credential](docs/workbench-owner-credential.md): a fresh key with fixed
 resource and tool grants, revocable on every request, with a 14-day default
-and 30-day maximum. The original 15-minute profile remains the default.
+and 30-day maximum. The original 15-minute profile remains the default. These grants authorize
+the credential holder, not a particular Workbench project. Enter a fresh key
+once per issuance or rotation in Workbench’s masked Credentials field; on macOS
+use the [owner-operated handoff](docs/workbench-macos-handoff.md).
+The [two workflow recipes](docs/workbench-workflows.md) cover the repository
+report and the separately authorized Lean project.
 
 #### Test1 diagnostics
 
