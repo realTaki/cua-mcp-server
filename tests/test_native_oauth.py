@@ -108,6 +108,15 @@ class NativeOAuth(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tok["expires_in"],2592000)
         self.assertFalse(tok.get("refresh_token"))
         access=tok["access_token"]
+        # A second, independently authorized grant must survive revoking the first.
+        second = await self.exchange("independent")
+        self.assertEqual(second.status_code,200)
+        other = second.json()["access_token"]
+        self.assertNotEqual(other, access)
+        claims = self.auth.jwt_issuer.verify_token(access)
+        discovery = (await self.http.get("/.well-known/oauth-authorization-server")).json()
+        self.assertEqual(claims["iss"], discovery["issuer"])
+        self.assertEqual(claims["aud"], ORIGIN + "/mcp")
         self.assertNotEqual(access,"synthetic-upstream")
         self.assertEqual((await self.initialize(access)).status_code,200)
         for p in Path(self.tmp.name).rglob("*"):
@@ -123,3 +132,4 @@ class NativeOAuth(unittest.IsolatedAsyncioTestCase):
         r=await self.http.post("/revoke",data={"client_id":self.client_id,"token":access,"token_type_hint":"access_token"})
         self.assertEqual(r.status_code,200)
         self.assertEqual((await self.initialize(access)).status_code,401)
+        self.assertEqual((await self.initialize(other)).status_code,200)
