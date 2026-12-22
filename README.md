@@ -4,7 +4,7 @@ CUA MCP Server gives authorized clients such as Claude and the Gemini app access
 
 This repository contains a FastMCP gateway, a file-transfer service, and operator configuration for one deployment pattern. The checked-in configuration is a template. Put actual deployment values in an owner-only local .env outside the checkout.
 
-Supported clients include **Claude**, the **Gemini app**, and **[Google Labs Co-Scientist Workbench (CSW)](https://labs.google/science/)** via the supplied MCP client. CSW has been verified against the initial dedicated two-host `ping` pilot via the managed HTTPS proxy. The scoped backend can also expose `repo_status` for fixed registered checkouts when configured. The regular OAuth gateway remains the entry point for the full CUA tool set.
+Supported clients include **Claude**, the **Gemini app**, and **[Google Labs Co-Scientist Workbench (CSW)](https://labs.google/science/)** via the supplied Python MCP CLI. Workbench’s managed HTTPS proxy supplies the saved credential. The first end-to-end Workbench check was a two-host `ping`; the deployed diagnostics backend has also returned live repository reports for two configured checkouts. The regular OAuth gateway remains the entry point for the full CUA tool set.
 
 ## Architecture
 
@@ -121,9 +121,13 @@ python3 scripts/workbench_mcp.py --endpoint "$MCP_ENDPOINT" --allowed-origin "$M
 The pilot verified `initialize` (HTTP 200), `notifications/initialized` (202),
 `tools/list` (200, only `ping`), and `ping` (200, both configured Spaces healthy)
 through the managed proxy with a prototype client. The packaged CLI implements
-that same sequence and is covered by offline tests. A separate `repo_status` workflow was saved and read back; the recorded
-Test1 run did not exercise that workflow, automatic credential renewal, or the
-full gateway.
+that same sequence. A separate `repo_status` workflow was saved and read back.
+In a live backend check, both fixed checkouts returned `state: ok`, branch,
+full revision and clean status, plus a fresh GitHub comparison. One matched
+GitHub; the other was clean at a different revision. This verifies the
+deployed backend. A complete Workbench repository run additionally requires a
+saved Neon result from the project using the managed credential; the
+two-host `ping` receipt is not that result.
 
 #### Separate project profile
 
@@ -298,7 +302,9 @@ The response includes `url`, `expires_at`, and a ready-to-use curl command. Use 
 
 Common tools appear directly in the client's tool list. They include `list_spaces`, `space_bash`, `space_job`, `space_write`, `upload`, `download`, `file_link`, the `computer_*` desktop tools, and `open_url(space, url)`. The latter opens a tab in the Space's shared browser instead of using the sandbox browser launcher.
 
-On first MCP discovery, the gateway is configured to list 25 everyday tools plus two helpers. `find_more_tools(query)` returns schemas for matching tools, and `call_more_tool(name, arguments_json)` invokes the selected tool with a JSON object encoded as a string. For clients that include tool definitions in an agent's model context, this can reduce the upfront token cost: schemas for less common tools are retrieved only as needed.
+The gateway advertises 25 common tools directly and folds the rest behind two helpers. `find_more_tools(query)` uses BM25 to return up to 12 matching tool schemas. `call_more_tool(name, arguments_json)` invokes a selected tool by exact name. Common tools need no discovery round trip.
+
+In a fixed-catalog benchmark using CUA 0.32.0 and FastMCP 4.2.10, folding reduced the initial MCP `tools/list` payload from **177,581 bytes for 182 tools** to **20,112 bytes for 27 tools** (25 common tools and two helpers), an **88.67% reduction**. The benchmark replayed the same catalog with the same schema cleanup and compact UTF-8 JSON serialization in both variants. In two sample lookups, the discovery round trip and dispatch wrapper together added 15.6–19.2 kB compared with calling a known tool directly. These figures measure JSON payload size, not model token counts or latency; the savings a client sees depend on how it formats and caches tool definitions.
 
 - **Gemini:** The public tool schemas are simplified for Gemini's connector. Some free-form map arguments, such as `list_spaces.labels` and `space_job.env`, are not listed in the direct schemas; use the corresponding upstream tool via `call_more_tool`. If a client caches the tool list, reconnect after changing the schema.
 - **Screenshots:** `computer_screenshot` returns a native MCP image block and a separate text/JSON summary. Use a client that renders MCP image blocks if you need to see the screenshot.
