@@ -100,10 +100,16 @@ The response includes `url`, `expires_at`, and a ready-to-use curl command. Use 
 
 Common tools appear directly in the client's tool list. They include `list_spaces`, `space_bash`, `space_job`, `space_write`, `upload`, `download`, `file_link`, the `computer_*` desktop tools, and `open_url(space, url)`. The latter opens a tab in the Space's shared browser instead of using the sandbox browser launcher.
 
-Use `find_more_tools(query)` to discover less common tools. Call the exact result name with `call_more_tool(name, arguments_json)`; `arguments_json` is a JSON object encoded as a string. This keeps the default tool list small without renaming the upstream tools.
+On first MCP discovery, the gateway is configured to list 25 everyday tools plus two helpers. `find_more_tools(query)` returns schemas for matching tools, and `call_more_tool(name, arguments_json)` invokes the selected tool with a JSON object encoded as a string. For clients that include tool definitions in an agent's model context, this can reduce the upfront token cost: schemas for less common tools are retrieved only as needed.
 
 - **Gemini:** The public tool schemas are simplified for Gemini's connector. Some free-form map arguments, such as `list_spaces.labels` and `space_job.env`, are not listed in the direct schemas; use the corresponding upstream tool via `call_more_tool`. If a client caches the tool list, reconnect after changing the schema.
 - **Screenshots:** `computer_screenshot` returns a native MCP image block and a separate text/JSON summary. Use a client that renders MCP image blocks if you need to see the screenshot.
 - **Transport:** The gateway uses stateless Streamable HTTP and does not issue `Mcp-Session-Id` headers.
 
 The developer check at `gateway/check.py` validates the tool list and runs a small set of live checks. Run it only against a deployment you are authorized to use. Check the authorized and unauthorized paths separately when deploying your own instance.
+
+## License
+
+Copyright © 2026 Taki ([@realTaki](https://github.com/realTaki)). Taki's original material in this repository is licensed under the [Creative Commons Attribution 4.0 International license](LICENSE) (SPDX: `CC-BY-4.0`), to the extent Taki holds the applicable rights.
+
+You may share or adapt that material, including for commercial use, if you give appropriate credit, link to the license, and indicate any changes. Third-party components, dependencies, and materials keep their own licenses and notices and are not covered by this grant.
