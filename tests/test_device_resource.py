@@ -1,11 +1,12 @@
 """Offline RFC 7662, RFC 9728 and MCP application integration; never contacts an issuer."""
 import asyncio
 import base64
+import json
 from pathlib import Path
 import runpy
 import time
 import unittest
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote_plus
 import httpx2
 
 P = runpy.run_path(str(Path(__file__).resolve().parents[1] / "diagnostics/device_resource.py"))
@@ -28,7 +29,10 @@ class OfflineResource(unittest.IsolatedAsyncioTestCase):
                         ("introspection_url",INT.replace("id.", "other.")),
                         ("introspection_url",ISS+"/../bad"),
                         ("introspection_url",INT+"?token=abc"),
-                        ("introspection_client_id","cli"), ("subjects",[]),
+                        ("introspection_client_id","cli"),
+                        ("introspection_client_id","https://other.example.invalid/device-diagnostics/mcp"),
+                        ("introspection_client_id",RESOURCE+"/"), ("introspection_client_id","checker:other"),
+                        ("subjects",[]),
                         ("subjects",["same","same"])):
             with self.subTest(key=key,value=val), self.assertRaises(ValueError):
                 P["Policy"]({**CONFIG,key:val})
@@ -58,6 +62,92 @@ class OfflineResource(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(seen),17)
             self.assertIsNone(await verify.verify_token("not a bearer"))
             self.assertEqual(len(seen),17)
+
+    async def test_keycloak_profile(self):
+        template = Path(__file__).resolve().parents[1] / "config/keycloak/cua-device-realm.json"
+        raw = template.read_text()
+        self.assertEqual(raw.count("${CUA_DEVICE_RESOURCE}"), 2)
+        def no_duplicates(items):
+            result = dict(items)
+            self.assertEqual(len(result), len(items))
+            return result
+        # Use the same environment substitution in the import, and a resource
+        # URL with both a scheme separator and an explicit TLS port.
+        resource = RESOURCE.replace(".invalid/", ".invalid:8443/")
+        realm = json.loads(raw.replace("${CUA_DEVICE_RESOURCE}", resource), object_pairs_hook=no_duplicates)
+        self.assertEqual(template.name, realm["realm"] + "-realm.json")
+        self.assertIs(realm["enabled"], False)
+        self.assertEqual(realm["sslRequired"], "all")
+        self.assertIs(realm["registrationAllowed"], False)
+        self.assertEqual((realm["oauth2DeviceCodeLifespan"], realm["accessTokenLifespan"],
+                          realm["oauth2DevicePollingInterval"]), (300, 300, 5))
+        for key in ("users", "federatedUsers", "privateKey", "identityProviders", "defaultRoles"):
+            self.assertNotIn(key, realm)
+
+        public, checker = realm["clients"]
+        self.assertEqual(public["clientId"], "cua-diagnostics-cli")
+        self.assertIs(public["publicClient"], True)
+        self.assertIs(public["consentRequired"], True)
+        self.assertEqual(public["attributes"]["oauth2.device.authorization.grant.enabled"], "true")
+        self.assertEqual(public["attributes"]["pkce.code.challenge.method"], "S256")
+        self.assertEqual(public["optionalClientScopes"], ["repo:read"])
+        self.assertEqual(checker["clientId"], resource)
+        self.assertEqual(checker["clientAuthenticatorType"], "client-secret")
+        self.assertIs(checker["publicClient"], False)
+        self.assertIs(checker["bearerOnly"], False)
+        self.assertEqual(checker["attributes"]["oauth2.device.authorization.grant.enabled"], "false")
+        self.assertEqual(checker["attributes"]["client.secret.authentication.allowed.method"], "client_secret_basic")
+        self.assertEqual(checker["optionalClientScopes"], [])
+        for client in (public, checker):
+            self.assertEqual(client["protocol"], "openid-connect")
+            self.assertNotIn("secret", client)
+            self.assertNotIn("credentials", client)
+            for flag in ("enabled", "standardFlowEnabled", "implicitFlowEnabled",
+                         "directAccessGrantsEnabled", "serviceAccountsEnabled", "fullScopeAllowed"):
+                self.assertIs(client[flag], False)
+            self.assertEqual(client["attributes"]["use.refresh.tokens"], "false")
+            self.assertEqual(client["defaultClientScopes"], [])
+            self.assertEqual(client["webOrigins"], [])
+            self.assertEqual(client["redirectUris"], [])
+
+        (scope,) = realm["clientScopes"]
+        self.assertEqual(realm["scopeMappings"], [{"clientScope": scope["name"], "roles": ["cua-device-operator"]}])
+        self.assertEqual(realm["roles"]["realm"], [{"name":"cua-device-operator"}])
+        self.assertEqual(scope["name"], "repo:read")
+        self.assertEqual(scope["attributes"]["include.in.token.scope"], "true")
+        audience, subject = scope["protocolMappers"]
+        self.assertEqual(audience["protocolMapper"], "oidc-audience-mapper")
+        self.assertEqual(audience["config"]["included.client.audience"], resource)
+        self.assertNotIn("included.custom.audience", audience["config"])
+        self.assertEqual(subject["protocolMapper"], "oidc-sub-mapper")
+        for mapper in (audience, subject):
+            self.assertEqual(mapper["config"]["introspection.token.claim"], "true")
+            self.assertEqual(mapper["config"]["access.token.claim"], "true")
+
+        issuer = "https://id.example.invalid/realms/" + realm["realm"]
+        endpoint = issuer + "/protocol/openid-connect/token/introspect"
+        cfg = {**CONFIG, "resource":resource, "issuer":issuer, "introspection_url":endpoint,
+               "introspection_client_id":checker["clientId"], "device_client_id":public["clientId"]}
+        claims = dict(self.claims(), iss=issuer, aud=[resource], client_id=public["clientId"])
+        p = P["Policy"](cfg)
+        with self.assertRaises(ValueError):
+            P["Policy"]({**cfg, "introspection_client_id":resource.replace(":8443", "")})
+        def introspect(req):
+            self.assertEqual(str(req.url), endpoint)
+            decoded = base64.b64decode(req.headers["authorization"].removeprefix("Basic ")).decode()
+            encoded = "https%3A%2F%2Fresource.example.invalid%3A8443%2Fdevice-diagnostics%2Fmcp"
+            self.assertEqual(decoded, encoded + ":fixture-only")
+            client_raw, secret = map(unquote_plus, decoded.split(":", 1))
+            self.assertEqual(secret, "fixture-only")
+            # Mirror Keycloak 26.8.4's authenticated-client audience check.
+            return httpx2.Response(200, json=claims if client_raw in claims["aud"] else {"active":False})
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(introspect)) as outgoing:
+            verifier = P["PinnedVerifier"](p, "fixture-only", outgoing)
+            self.assertIsNotNone(await verifier.verify_token("fixture-only"))
+            claims["aud"].append("https://other.example.invalid/mcp")
+            self.assertIsNone(await verifier.verify_token("fixture-only"))
+            claims["aud"] = ["https://other.example.invalid/mcp"]
+            self.assertIsNone(await verifier.verify_token("fixture-only"))
 
     async def test_provider_errors_deny(self):
         p = P["Policy"](CONFIG)

@@ -167,6 +167,9 @@ provides a concrete reference for checking a separately provisioned issuer:
   rather than inferring it from authorization-code metadata. Fixtures cover
   the [RFC 7636 Appendix B vector](https://www.rfc-editor.org/rfc/rfc7636#appendix-B).
   Real-issuer acceptance still requires an approved user and a scoped resource.
+- A [disabled-by-default realm import and pilot runbook](keycloak-device-profile.md)
+  cover the public device client, private introspection client, role/subject,
+  and their shared, exact resource audience on Keycloak 26.8.4.
 - Supply exactly the diagnostic scope for the dedicated public client.
   The CLI sends the resource indicator at both steps. The issuer must actually
   issue an access token for that audience and the resource must enforce it;
@@ -204,8 +207,10 @@ owner-only. Example policy (substitute private settings outside Git):
 ```
 
 The secret file contains just the introspection client's `client_secret`
-value under a JSON key of that name. This deliberately narrow Basic profile
-accepts URL-unreserved characters in the confidential client ID and secret.
+value under a JSON key of that name. The secret must use URL-unreserved
+characters. The confidential client ID uses URL-unreserved characters or
+the exact configured resource URL, for issuers that require the introspection
+client ID itself to appear in the token's audience.
 Use a dedicated topology in the existing diagnostics format with its exact
 `path` set to `/device-diagnostics/mcp` and exactly two registered repository
 targets. No caller selects a host, path or shell command. The listener binds

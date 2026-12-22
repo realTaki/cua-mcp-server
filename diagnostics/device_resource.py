@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import runpy
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote_plus, urlsplit
 
 import httpx2
 from fastmcp import FastMCP
@@ -50,10 +50,14 @@ class Policy:
             raise ValueError("Use the dedicated resource and the fixed issuer's introspection endpoint.")
         subjects = cfg["subjects"]
         ids = (cfg["introspection_client_id"], cfg["device_client_id"])
+        server_id, device_id = ids
+        # For an issuer which requires the introspector itself in aud, permit
+        # exactly the resource URL as its client ID (not an arbitrary URL).
         if (not isinstance(subjects, list) or not 1 <= len(subjects) <= 32
-                or not all(isinstance(x, str) and IDENT.fullmatch(x) for x in (*subjects, *ids))
-                or not re.fullmatch(r"[A-Za-z0-9._~-]+",ids[0])
-                or len(set(subjects)) != len(subjects) or ids[0] == ids[1]):
+                or not all(isinstance(x, str) and IDENT.fullmatch(x) for x in (*subjects, device_id))
+                or not isinstance(server_id, str)
+                or (server_id != cfg["resource"] and not re.fullmatch(r"[A-Za-z0-9._~-]{1,200}", server_id))
+                or len(set(subjects)) != len(subjects) or server_id == device_id):
             raise ValueError("Expected distinct server and device clients plus approved stable subject IDs.")
         self.origin = "https://" + r.netloc
         self.resource, self.issuer = cfg["resource"], cfg["issuer"]
@@ -82,9 +86,12 @@ class PinnedVerifier(IntrospectionTokenVerifier):
     def __init__(self, policy, secret, outbound):
         if not isinstance(secret, str) or not re.fullmatch(r"[A-Za-z0-9._~-]{1,2048}", secret):
             raise ValueError("Expected the protected introspection credential.")
-        super().__init__(introspection_url=policy.introspection_url, client_id=policy.api_client_id,
-                         client_secret=secret, required_scopes=[SCOPE], audience=policy.resource,
-                         http_client=outbound, cache_ttl_seconds=None)
+        # RFC 6749 client_secret_basic requires form encoding before Basic.
+        # FastMCP's Basic transport separates the supplied strings with ":".
+        super().__init__(introspection_url=policy.introspection_url,
+                         client_id=quote_plus(policy.api_client_id), client_secret=quote_plus(secret),
+                         required_scopes=[SCOPE], audience=policy.resource, http_client=outbound,
+                         cache_ttl_seconds=None)
         self.policy = policy
         # Do not propagate library debug logs containing introspection error bodies.
         self.logger = logging.getLogger("cua.device.introspection.silent")

@@ -1,0 +1,92 @@
+{
+  "realm": "cua-device",
+  "displayName": "CUA device diagnostics",
+  "enabled": false,
+  "sslRequired": "all",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 300,
+  "oauth2DeviceCodeLifespan": 300,
+  "oauth2DevicePollingInterval": 5,
+  "roles": {"realm": [{"name": "cua-device-operator"}]},
+  "scopeMappings": [{"clientScope": "repo:read", "roles": ["cua-device-operator"]}],
+  "clientScopes": [
+    {
+      "name": "repo:read",
+      "description": "Read the two operator-configured repository status rows",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "Read the configured repository status"
+      },
+      "protocolMappers": [
+        {
+          "name": "Exact diagnostic resource audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "${CUA_DEVICE_RESOURCE}",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "Stable diagnostic subject",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "config": {"access.token.claim": "true", "introspection.token.claim": "true"}
+        }
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "cua-diagnostics-cli",
+      "name": "CUA diagnostic device CLI",
+      "enabled": false,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "consentRequired": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "redirectUris": [],
+      "webOrigins": [],
+      "defaultClientScopes": [],
+      "optionalClientScopes": ["repo:read"],
+      "attributes": {
+        "oauth2.device.authorization.grant.enabled": "true",
+        "pkce.code.challenge.method": "S256",
+        "use.refresh.tokens": "false"
+      }
+    },
+    {
+      "clientId": "${CUA_DEVICE_RESOURCE}",
+      "name": "CUA diagnostic introspection identity",
+      "enabled": false,
+      "protocol": "openid-connect",
+      "clientAuthenticatorType": "client-secret",
+      "publicClient": false,
+      "bearerOnly": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "redirectUris": [],
+      "webOrigins": [],
+      "defaultClientScopes": [],
+      "optionalClientScopes": [],
+      "attributes": {
+        "oauth2.device.authorization.grant.enabled": "false",
+        "client.secret.authentication.allowed.method": "client_secret_basic",
+        "use.refresh.tokens": "false"
+      }
+    }
+  ]
+}
