@@ -53,9 +53,34 @@ OAuth callback: https://mcp.example.net:8443/oauth2/callback
 
 ## Connect a client
 
-- **Gemini Apps:** In the web app, add your deployment's HTTPS MCP URL as a custom connected app. The reference Pomerium configuration advertises OAuth Dynamic Client Registration (DCR). For eligible accounts, Google's setup uses DCR when available; manual client credentials are a fallback. Verify browser sign-in and tool discovery with the target account. See [Google's setup and eligibility requirements](https://support.google.com/gemini/answer/17209137).
-- **Claude:** Add the deployment's HTTPS MCP URL as a custom connector where that feature is available.
-- **Other remote MCP clients:** Use the same URL if the client supports Streamable HTTP and the deployment's OAuth flow. Verify authorization, tool discovery, and tool results for the client you intend to use; compatibility is not assumed for every MCP client.
+Use the same HTTPS MCP URL for every client (for example,
+`https://mcp.example.net/mcp`). The deployment may use the reference
+Pomerium ingress or the native FastMCP GitHub OAuth provider. Discover the
+active issuer and endpoints from the MCP resource; endpoint paths and client
+registrations are provider-specific.
+
+| Client | Connection and acceptance |
+| --- | --- |
+| **Claude** | Add the MCP URL as a [custom connector](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp). Use its published client identity (CIMD) where the issuer permits it, or dynamic client registration (DCR). After sign-in, ask it to list the configured Spaces. |
+| **Gemini Apps** | In the web app, add a custom connected app with the MCP URL. [Google's developer guide](https://developers.google.com/connected-apps/mcp/oauth) calls for a registration endpoint and S256 PKCE. Existing accounts linked manually do not demonstrate fresh DCR. FastMCP 4.2.11 issues public DCR clients without secrets; a connector that insists on a client secret needs a compatible issuer. Verify fresh DCR on the next new account, not by unlinking a working connection. |
+| **Google Labs CSW** | Keep the existing saved credential slot, managed HTTPS proxy and project CLI. Run the actual project workflow using that credential, for example a two-repository status report. The CLI is not a native Workbench connector; see [setup below](#google-labs-co-scientist-workbench-csw). |
+| **Other MCP clients** | Use Streamable HTTP with the same resource URL. Dynamic public clients use the authorization-code flow with S256. CIMD with `private_key_jwt` is distinct from shared client-secret authentication. |
+
+**Changing OAuth providers:** the MCP URL and tool catalog can stay the same
+while the issuer's stored client IDs and grants change. Reconnect an affected
+interactive client once with the active issuer. If Workbench's saved Bearer
+stops working after the switch, get a token from the active provider and update
+the **Value** in the same credential slot. Keep the workflow and project files.
+Retain working connections; a successful `ping` alone does not verify access
+to a Space.
+
+**Check the catalog across a cutover:** securely capture the authorized
+`list` report from [the project CLI](scripts/workbench_mcp.py) before and
+after. Run `python3 tests/test_catalog_parity.py --compare before.json after.json`.
+It checks the negotiated protocol, handshake, and full definitions (including
+schemas and annotations) of the 25 direct tools and both discovery tools.
+Keep raw reports private. The comparison prints only counts, changed public
+tool names and digests.
 
 The regular OAuth gateway uses browser authorization. It does not offer the
 RFC 8628 device grant. See [OAuth compatibility and device authorization](docs/oauth-device-compatibility.md)
