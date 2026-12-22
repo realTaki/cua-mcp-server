@@ -92,6 +92,11 @@ shell, desktop, or file tools.
    CLI invokes only a specifically allowed name; read its schema before
    passing input.
 
+For a persistent Workbench vault slot, operators can explicitly enable the
+[scoped owner credential](docs/workbench-owner-credential.md): a fresh key with fixed
+resource and tool grants, revocable on every request, with a 14-day default
+and 30-day maximum. The original 15-minute profile remains the default.
+
 #### Test1 diagnostics
 
 The fixed `ping` command requires a catalog containing only `ping`.

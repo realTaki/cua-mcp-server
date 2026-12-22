@@ -279,11 +279,12 @@ def heartbeat(server, now):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port, credential_path, endpoint, hosts, route, repos, clock=time.time, *, project=None):
+    def __init__(self, port, credential_path, endpoint, hosts, route, repos, clock=time.time, *, project=None, owner_auth=None):
         self.project, self.project_kit = project if project is not None else (None, None)
         self.project_lock = threading.Lock()
         self.project_attempted = False
         self.project_job = None
+        self.owner_auth = owner_auth
         self.route = route
         self.endpoint = endpoint
         self.hosts = hosts
@@ -358,8 +359,18 @@ class Handler(BaseHTTPRequestHandler):
         srv = self.server
         now = int(srv.clock())
         project = getattr(srv, "project", None)
-        authenticated = (allowed(self.headers, srv.credential_path, now, audience=project["audience"]) if project else
-                         allowed(self.headers, srv.credential_path, now))
+        # A durable key has a separate namespace, grant, expiry and catalog. It is
+        # never converted into a legacy verifier or checked against its 15-minute lease.
+        permitted = None
+        owner_cfg = getattr(srv, "owner_auth", None)
+        auth_rows = self.headers.get_all("Authorization", [])
+        owner_token = owner_cfg is not None and len(auth_rows) == 1 and auth_rows[0].partition(" ")[2].startswith("cua_owner_v1_")
+        if owner_token:
+            permitted = owner_cfg(self.headers, now) if owner_cfg is not None else None
+            authenticated = permitted is not None
+        else:
+            authenticated = (allowed(self.headers, srv.credential_path, now, audience=project["audience"]) if project else
+                             allowed(self.headers, srv.credential_path, now))
         if not authenticated:
             return self.reply(401, {"error": "unauthorized"}, challenge=True)
 
@@ -399,10 +410,14 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "tools/list":
             result = {"tools": (srv.project_kit["catalog"](project, REPO_TOOL) if project else
                                 [PING_TOOL] + ([REPO_TOOL] if getattr(srv, "repos", None) else []))}
-        elif method == "ping":
+            if permitted is not None:
+                result["tools"] = [t for t in result["tools"] if t["name"] in permitted]
+        elif method == "ping" and permitted is None:
             result = {}
         elif method == "tools/call":
             name = params.get("name")
+            if permitted is not None and (not isinstance(name, str) or name not in permitted):
+                return self.reply(200, {**base, "error": {"code": -32602, "message": "Tool outside registered scope"}})
             args = params.get("arguments", {})
             if project is not None:
                 if not srv.project_kit["check_arguments"](name, args, project):
@@ -425,9 +440,34 @@ def main():
     p.add_argument("--listen-port", type=int, required=True)
     p.add_argument("--credential-state", required=True, help="Private JSON with a digest and validity; no bearer value.")
     p.add_argument("--topology", required=True, help="Private local diagnostic topology JSON.")
+    p.add_argument("--owner-credential-state", help="Opt in to a separate scoped owner verifier.")
+    p.add_argument("--owner-resource", help="Exact HTTPS resource bound in the operator enrollment.")
     a = p.parse_args()
+    if bool(a.owner_credential_state) != bool(a.owner_resource):
+        p.error("Specify both owner-credential options, or neither.")
+    owner_auth = None
+    if a.owner_credential_state:
+        kit = runpy.run_path(os.path.join(os.path.dirname(__file__), "owner_credential.py"))
+        def snapshot():
+            return hashlib.sha256(kit["private_bytes"](a.topology, limit=4096, private_parent=False)).hexdigest()
+        pin = snapshot()
     endpoint, hosts, route, repos, project = topology(a.topology, include_project=True)
-    with Server(a.listen_port, a.credential_state, endpoint, hosts, route, repos, project=project) as srv:
+    if a.owner_credential_state:
+        if snapshot() != pin:
+            raise ValueError("Fixed topology changed during startup.")
+        domain = "ten" if project else "test1"
+        count = 1 if project else 2
+        if (route != kit["ROLES"][domain][0] or len(repos) != count or set(repos) != set(hosts)
+                or len({r["label"] for r in repos.values()}) != count
+                or (project and project[0]["audience"] != a.owner_resource)):
+            raise ValueError("Invalid owner profile, fixed topology or audience.")
+        binding = dict(profile=domain, resource=a.owner_resource, topology_sha256=pin)
+        kit["validate_grants"]([binding], False)
+        if os.path.basename(a.owner_credential_state) != kit["STATE_NAME"]:
+            raise ValueError("The owner state must be separate from the legacy verifier.")
+        def owner_auth(headers, now):
+            return kit["authorize"](headers, a.owner_credential_state, binding, now)
+    with Server(a.listen_port, a.credential_state, endpoint, hosts, route, repos, project=project, owner_auth=owner_auth) as srv:
         srv.serve_forever()
 
 
