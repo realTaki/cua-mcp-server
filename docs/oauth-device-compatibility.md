@@ -81,6 +81,65 @@ rate limiting, and explicit user confirmation; keep cookie and consent
 policies on the provider's established path. Do not implement a new token
 issuer or cryptographic protocol in the CUA gateway.
 
+## Optional device-code CLI for a separately provisioned diagnostics resource
+
+This repository also includes a Python standard-library [headless
+client](../scripts/device_mcp.py). It implements the **client half** of RFC
+8628. The ordinary Pomerium gateway does not issue device codes. Use this
+client only when the operator has provided a dedicated HTTPS MCP resource, an
+approved device-enabled issuer, a public client ID (not a secret), and its
+single diagnostic scope. Workbench keeps using its existing
+managed-proxy client; this is not a native connector or a new Workbench
+credential setting.
+
+From the checkout, at an interactive terminal:
+
+```sh
+python3 scripts/device_mcp.py \
+  --resource "$DIAGNOSTICS_RESOURCE" --issuer "$DEVICE_ISSUER" \
+  --client-id "$PUBLIC_CLIENT_ID" --scope "$DIAGNOSTIC_SCOPE"
+```
+
+All four values identify public configuration. The CLI obtains protected
+resource metadata (RFC 9728), verifies the configured resource and issuer,
+and discovers the device and token endpoints from RFC 8414 metadata, with
+an OIDC discovery fallback on HTTP 404. Use the operator's exact HTTPS
+issuer identifier; realm/path components are significant. This first version
+requires same-origin issuer endpoints and an HTTPS verification URL without a
+query or fragment. If the issuer uses a separate trusted web origin for human
+verification, the operator must supply it using `--verification-origin`.
+The device and token requests both include the exact resource indicator.
+Configure the issuer to support the chosen client, scope and audience; the
+resource still has to validate the token.
+
+Open the **verification URI** from the terminal in your usual browser.
+Compare the human code and approve this specific login. Only the approved
+browser and terminal should see the user code. The CLI polls at the issuer's
+interval (default five seconds), slows down when asked, backs off on network
+timeouts, and stops on denial, expiry or other terminal errors. A run lasts
+at most 30 minutes. It keeps the access token in memory for that one check;
+it never takes a token as a CLI argument, persists a refresh token, or installs
+a background service. The standalone transport uses system TLS trust, direct
+HTTPS, no redirects, and no ambient proxy or cookie credentials.
+
+After consent, the CLI initializes an MCP Streamable HTTP session, discovers
+the catalog, and calls only a zero-argument `repo_status` on the exact
+resource URL. This dedicated resource must advertise only `repo_status`. The
+default success condition is **two distinct available repository rows**;
+choose `--expect-count N` if the operator has provisioned a different number.
+JSON on stdout contains the branch (null for detached HEAD), full revision,
+clean flag, and separate `public_remote_main` (fresh) and `cached_origin_main`
+(cached) comparisons. A null comparison is unknown, not equality; a
+nonzero process exit is not a valid business receipt. The CLI neither
+opens a login route on this server nor proves that Gemini or Workbench
+initiates this grant.
+
+The client and protocol fixtures can be reviewed without contacting an issuer:
+
+```sh
+python3 -m unittest discover -s tests -p test_device_mcp.py
+```
+
 ## Non-production acceptance gates
 
 1. The old route still rejects anonymous requests, serves its original PRM,
@@ -102,7 +161,7 @@ issuer or cryptographic protocol in the CUA gateway.
    controls instead of copying credentials into the app. This gate requires an
    actual approved pilot issuer; the offline tests do not satisfy it.
 
-Local tests exercise metadata only: Pomerium DCR/CIMD positive, Pomerium device
+The metadata preflight tests exercise discovery documents only: Pomerium DCR/CIMD positive, Pomerium device
 negative, synthetic isolated issuer positive, issuer/resource/endpoint and
 PKCE negative controls, and non-echoing CLI. No network, account, configuration,
 or live endpoint writes occur during these tests.

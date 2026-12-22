@@ -59,8 +59,8 @@ OAuth callback: https://mcp.example.net:8443/oauth2/callback
 
 The regular OAuth gateway uses browser authorization. It does not offer the
 RFC 8628 device grant. See [OAuth compatibility and device authorization](docs/oauth-device-compatibility.md)
-for the offline metadata check and the requirements for a separate headless
-pilot.
+for the metadata check, the [headless CLI](scripts/device_mcp.py), and the
+operator prerequisites for a separate device-enabled issuer.
 
 ### Google Labs Co-Scientist Workbench (CSW)
 
