@@ -72,6 +72,7 @@ The initial `Test1` profile covers diagnostics. A separate, opt-in project
 profile serves only one pinned project under a different credential, route,
 and backend instance. Neither profile exposes the regular gateway's general
 shell, desktop, or file tools.
+For the regular OAuth gateway's shell, file and desktop tools, see the [Workbench full-gateway workflow](docs/workbench-general-cua.md), which requires a credential authorized for that resource.
 
 1. In Workbench, open **Settings → Credentials → Add credential → Custom**.
    Enter the endpoint's exact host as **Domain** (for example,
