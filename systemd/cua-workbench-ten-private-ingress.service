@@ -1,0 +1,16 @@
+[Unit]
+Description=CUA Workbench Ten: fixed private ingress from one Tailscale node
+After=network-online.target cua-mcp-project@ten-conjecture.service
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/cua-mcp-server/workbench-ten-ingress.env
+ExecStart=/usr/bin/python3 -I %h/.local/share/cua-mcp-server/repo/diagnostics/private_ingress.py --bind-ip ${CUA_TEN_BIND_IP} --allowed-peer-ip ${CUA_TEN_ALLOWED_PEER_IP} --allowed-peer-id ${CUA_TEN_ALLOWED_PEER_ID}
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=5
+
+[Install]
+WantedBy=default.target
