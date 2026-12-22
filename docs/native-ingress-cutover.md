@@ -39,10 +39,14 @@ old app callback untouched until rollback is no longer needed.
 2. Keep the **old** `:8443/oauth2/callback` mapping until legacy flows expire
    or are deliberately retired. Register native `https://<same-host>/oauth2/callback`
    (443, no explicit port) with the GitHub app configured for the new issuer.
-   A separate upstream OAuth app preserves both registrations for parallel
-   verification. Alternatively schedule changing and restoring the old app's
-   callback; it cannot be assumed to accept both. **Forwarding an 8443 request
-   does not turn an 8443 redirect URI into the provider's registered 443 URI.**
+   Use the **same GitHub OAuth App**: in [Developer settings → OAuth Apps](https://github.com/settings/developers),
+   open this deployment's app, inspect its Authorization callback URLs and,
+   if absent, add the exact 443 URL **alongside** the old 8443 URL. Keep
+   wildcard matching off for the new URL. GitHub [supports up to ten callback
+   URLs per OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app);
+   its [redirect rules](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#redirect-urls)
+   require the port to match even when wildcards are enabled on a public host.
+   Both flows can coexist without changing the client ID or secret.
    Existing Pomerium registrations, tokens and refresh sessions do not
    automatically become native registrations or sessions; verify normal
    reconnect for each supported client.
