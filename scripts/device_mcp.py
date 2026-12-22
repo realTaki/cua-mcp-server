@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Read fixed repository status with a separately provisioned RFC 8628 grant."""
 import argparse
+import base64
+import hashlib
+import secrets
 from http.client import HTTPException
 import json
 import re
@@ -140,12 +143,20 @@ def discover(http, resource, issuer, scope):
 
 
 def authorize(http, resource, issuer, client_id, scope, display, *,
-              verification_origin=None, now=time.monotonic, sleep=time.sleep):
+              verification_origin=None, device_pkce_s256=False, now=time.monotonic, sleep=time.sleep):
     if not SAFE_ID.fullmatch(client_id) or not SCOPE.fullmatch(scope):
         raise Problem("Supply one public client ID and one diagnostic scope.")
     ep,tp = discover(http, resource, issuer, scope)
     started = now()
-    status, d = http.request(ep,{"client_id":client_id,"scope":scope,"resource":resource})
+    request_form = {"client_id": client_id, "scope": scope, "resource": resource}
+    verifier = None
+    if device_pkce_s256:
+        # Optional issuer extension; one fresh RFC 7636 verifier per device authorization.
+        verifier = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(verifier.encode("ascii")).digest()
+        request_form.update(code_challenge=base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii"),
+                            code_challenge_method="S256")
+    status, d = http.request(ep, request_form)
     if status!=200 or "error" in d:
         raise Problem("Device authorization request failed (HTTP %d)." % status)
     code=d.get("device_code")
@@ -159,6 +170,8 @@ def authorize(http, resource, issuer, client_id, scope, display, *,
     interval=bounded_int(d.get("interval",5),"Invalid polling interval.",3600)
     display(verify,user)
     form={"client_id":client_id,"grant_type":GRANT,"device_code":code,"resource":resource}
+    if verifier is not None:
+        form["code_verifier"] = verifier
     while now()+interval<deadline:
         sleep(interval)
         if now()>=deadline: break
@@ -251,6 +264,8 @@ def main(argv=None):
     p.add_argument("--expect-count",type=int,choices=range(1,33),default=2,metavar="1..32",
                    help="Expected distinct repository rows (default: two).")
     p.add_argument("--verification-origin",help="Explicit trusted HTTPS origin if the human verification page is separate.")
+    p.add_argument("--device-pkce-s256", action="store_true",
+                   help="Bind device authorization to token polling with S256 on supporting issuers (e.g. Keycloak).")
     args=p.parse_args(argv)
     if not sys.stderr.isatty():
         print("Device login needs an interactive terminal to display the user code.",file=sys.stderr)
@@ -261,7 +276,7 @@ def main(argv=None):
     try:
         http=HTTP()
         token=authorize(http,args.resource,args.issuer,args.client_id,args.scope,display,
-                        verification_origin=args.verification_origin)
+                        verification_origin=args.verification_origin, device_pkce_s256=args.device_pkce_s256)
         print(json.dumps(run_report(http,args.resource,token,expected_count=args.expect_count),separators=(",",":")))
         return 0
     except (Problem,mcp.MCPError) as err:

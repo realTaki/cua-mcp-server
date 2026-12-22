@@ -105,6 +105,49 @@ class DeviceFlowTests(unittest.TestCase):
         self.assertNotIn(CHALLENGE["device_code"],str(f.display))
         self.assertEqual(f.clock.waits,[5])
 
+    def test_device_pkce_rfc7636_vector_and_retries(self):
+        # Public Appendix B vector. Only the pinned token endpoint gets the verifier.
+        verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        f = Flow([(200, PRM), (200, ASM), (200, CHALLENGE),
+                  (400, {"error": "authorization_pending"}), TimeoutError(),
+                  (400, {"error": "slow_down"}), (200, GOOD)])
+        with patch.object(d.secrets, "token_urlsafe", return_value=verifier) as entropy:
+            self.assertEqual(f.run(device_pkce_s256=True), GOOD["access_token"])
+        entropy.assert_called_once_with(32)
+        self.assertEqual(f.seen[2], (D, {"client_id": CLIENT, "scope": SCOPE, "resource": R,
+                                        "code_challenge": challenge, "code_challenge_method": "S256"}))
+        for url, form in f.seen[3:]:
+            self.assertEqual((url, form), (T, {"client_id": CLIENT, "grant_type": d.GRANT,
+                "device_code": CHALLENGE["device_code"], "resource": R, "code_verifier": verifier}))
+        self.assertEqual(f.display, [(I + "/verify", "ABCD-EFGH")])
+
+    def test_device_pkce_fresh_verifier_per_flow(self):
+        a, b = Flow(), Flow()
+        for f in (a, b):
+            f.run(device_pkce_s256=True)
+            self.assertRegex(f.seen[3][1]["code_verifier"], r"^[A-Za-z0-9_-]{43}$")
+        self.assertNotEqual(a.seen[3][1]["code_verifier"], b.seen[3][1]["code_verifier"])
+        self.assertNotEqual(a.seen[2][1]["code_challenge"], b.seen[2][1]["code_challenge"])
+
+    def test_device_pkce_rejection_no_downgrade(self):
+        for steps in ([(400, {"error": "invalid_request"})],
+                      [(200, CHALLENGE), (400, {"error": "invalid_grant"})]):
+            f = Flow([(200, PRM), (200, ASM)] + steps)
+            with self.assertRaises(d.Problem):
+                f.run(device_pkce_s256=True)
+            self.assertEqual(len(f.seen), 2 + len(steps))
+            self.assertEqual(f.seen[2][1]["code_challenge_method"], "S256")
+
+    def test_device_pkce_cli_flag(self):
+        for flag in ([], ["--device-pkce-s256"]):
+            with patch.object(d.sys.stderr, "isatty", return_value=True), patch.object(d, "HTTP"), \
+                 patch.object(d, "authorize", return_value="synthetic") as auth, \
+                 patch.object(d, "run_report", return_value={}), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(d.main(["--resource", R, "--issuer", I, "--client-id", CLIENT,
+                                         "--scope", SCOPE] + flag), 0)
+                self.assertIs(auth.call_args.kwargs["device_pkce_s256"], bool(flag))
+
     def test_pending_slowdown_and_timeout(self):
         pending=(400,{"error":"authorization_pending"})
         f=Flow([(200,PRM),(200,ASM),(200,dict(CHALLENGE,interval=2)),pending,

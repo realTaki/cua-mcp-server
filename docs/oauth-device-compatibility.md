@@ -157,11 +157,16 @@ provides a concrete reference for checking a separately provisioned issuer:
   displayed URL. An alternate verification origin must be operator-pinned.
 - The device request checks the OIDC client's PKCE policy and the
   [token grant](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/protocol/oidc/grants/device/DeviceGrantType.java)
-  validates the verifier if required. This CLI implements baseline RFC 8628;
-  it does not yet send a device-flow PKCE challenge or verifier. A client that
-  requires S256 for this grant is therefore outside this version's supported
-  profiles. Retain the issuer policy; use a compatible client rather than
-  disabling it. Browser PKCE on the ordinary MCP route is independent.
+  validates the verifier if required. For a public client configured to
+  require S256 on its **device grant**, append `--device-pkce-s256` to the
+  command above. The CLI sends a fresh challenge and `code_challenge_method=S256`
+  on the device request, then the same flow's in-memory verifier on each token
+  poll. It never retries without PKCE after rejection. This is an issuer
+  extension to RFC 8628, independent of browser PKCE; leave the flag off for
+  baseline device-only issuers. Confirm support for the device grant itself
+  rather than inferring it from authorization-code metadata. Fixtures cover
+  the [RFC 7636 Appendix B vector](https://www.rfc-editor.org/rfc/rfc7636#appendix-B).
+  Real-issuer acceptance still requires an approved user and a scoped resource.
 - Supply exactly the diagnostic scope for the dedicated public client.
   The CLI sends the resource indicator at both steps. The issuer must actually
   issue an access token for that audience and the resource must enforce it;
