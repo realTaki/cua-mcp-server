@@ -8,8 +8,17 @@ from urllib.parse import urlsplit
 
 from fastmcp import settings
 from fastmcp.server.auth.providers.github import GitHubProvider
-from mcp.server.auth.provider import TokenError
+from fastmcp.server.auth.redirect_validation import validate_redirect_uri
+from mcp.server.auth.provider import RegistrationError, TokenError
 from mcp.server.auth.settings import RevocationOptions
+
+
+# The only variable production callbacks documented by Google Connected Apps.
+# These two operator patterns are registration policy, never a client's redirects.
+GEMINI_PRODUCTION_CALLBACKS = frozenset({
+    "https://oauth-redirect.googleusercontent.com/r/*",
+    "https://oauth-redirect.googleusercontent.com/a/*",
+})
 
 
 def _private(path):
@@ -52,7 +61,20 @@ class OwnerGitHubProvider(GitHubProvider):
             url = urlsplit(client_id)
             if url.scheme != "https" or url.netloc not in self._cua_cimd_hosts:
                 return None
-        return await super().get_client(client_id)
+        result = await super().get_client(client_id)
+        if result is not None and result.cimd_document is None:
+            # FastMCP ordinarily applies all configured patterns to every DCR
+            # client at /authorize. Intersect with THIS registration instead.
+            result.allowed_redirect_uri_patterns = [
+                str(uri) for uri in (result.redirect_uris or [])
+                if _concrete(uri) and validate_redirect_uri(uri, self._allowed_client_redirect_uris)
+            ]
+        return result
+
+    async def register_client(self, client_info):
+        if not client_info.redirect_uris or not all(_concrete(uri) for uri in client_info.redirect_uris):
+            raise RegistrationError("invalid_redirect_uri", "Register a concrete callback URI.")
+        await super().register_client(client_info)
 
     def _owner(self, token):
         return bool(token and token.subject == self._owner_id and
@@ -81,6 +103,25 @@ class OwnerGitHubProvider(GitHubProvider):
         return result if self._owner(result) else None
 
 
+def _concrete(uri):
+    return not any(ch in str(uri) for ch in "*?[]#")
+
+
+def _redirect_policy(redirects):
+    if not isinstance(redirects, list) or not redirects or len(redirects) > 32:
+        raise ValueError("Configure operator-approved client redirects")
+    for uri in redirects:
+        if isinstance(uri, str) and uri in GEMINI_PRODUCTION_CALLBACKS:
+            continue
+        if not isinstance(uri, str) or not _concrete(uri) or any(ord(ch) <= 32 for ch in uri):
+            raise ValueError("Expected a literal HTTPS callback or an approved Gemini production prefix")
+        dest = urlsplit(uri)
+        if (not dest.hostname or dest.username or dest.password or
+                not (dest.scheme == "https" or dest.scheme == "http" and dest.hostname in {"127.0.0.1","localhost"})):
+            raise ValueError("Invalid client redirect URI")
+    return redirects
+
+
 def create_native_auth():
     cfgdir = Path.home() / ".config/cua-mcp-server"
     _dir(cfgdir)
@@ -92,16 +133,7 @@ def create_native_auth():
     if not (u.scheme == "https" and u.hostname and u.netloc == u.hostname and
             public == f"https://{u.hostname}"):
         raise ValueError("CUA_PUBLIC_ORIGIN must be a canonical HTTPS origin")
-    redirects = cfg["client_redirect_uris"]
-    if not isinstance(redirects, list) or not redirects or len(redirects) > 32:
-        raise ValueError("Configure the explicit operator-approved client redirect URIs")
-    for uri in redirects:
-        if not isinstance(uri, str) or any(ch in uri for ch in "*?[]#") or any(ord(ch)<=32 for ch in uri):
-            raise ValueError("Expected exact client redirect URIs, not patterns")
-        dest = urlsplit(uri)
-        if (not dest.hostname or dest.username or dest.password or
-                not (dest.scheme == "https" or dest.scheme == "http" and dest.hostname in {"127.0.0.1","localhost"})):
-            raise ValueError("Invalid client redirect URI")
+    redirects = _redirect_policy(cfg["client_redirect_uris"])
     state = Path(os.environ["FASTMCP_HOME"])
     _dir(state)
     if settings.home.resolve() != state or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", cfg["github_client_id"]):

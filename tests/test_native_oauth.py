@@ -14,7 +14,9 @@ import httpx2
 from fastmcp import FastMCP, settings
 from fastmcp.server.auth.oauth_proxy.models import ClientCode
 
-Provider = runpy.run_path(str(Path(__file__).resolve().parents[1] / "gateway/native_oauth.py"))["OwnerGitHubProvider"]
+native = runpy.run_path(str(Path(__file__).resolve().parents[1] / "gateway/native_oauth.py"))
+Provider = native["OwnerGitHubProvider"]
+GOOGLE = "https://oauth-redirect.googleusercontent.com"
 ORIGIN = "https://mcp.example.invalid"
 REDIRECT = ORIGIN + "/workbench-key/callback"
 
@@ -58,7 +60,7 @@ class NativeOAuth(unittest.IsolatedAsyncioTestCase):
             client_id="synthetic-client",client_secret="synthetic-not-a-real-secret-used-by-test",
             base_url=ORIGIN,resource_base_url=ORIGIN,issuer_url=ORIGIN,required_scopes=["read:user"],
             redirect_path="/oauth2/callback",fastmcp_access_token_expiry_seconds=2592000,
-            allowed_client_redirect_uris=[REDIRECT],http_client=self.upstream)
+            allowed_client_redirect_uris=native["_redirect_policy"]([REDIRECT,GOOGLE+"/r/*",GOOGLE+"/a/*"]),http_client=self.upstream)
         app=FastMCP("fixture",auth=self.auth).http_app(path="/mcp",stateless_http=True)
         await self.stack.enter_async_context(app.router.lifespan_context(app))
         self.http=await self.stack.enter_async_context(httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app),base_url=ORIGIN))
@@ -80,6 +82,32 @@ class NativeOAuth(unittest.IsolatedAsyncioTestCase):
         if token: h["authorization"]="Bearer "+token
         return await self.http.post("/mcp",headers=h,json={"jsonrpc":"2.0","id":1,"method":"initialize",
             "params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}})
+
+    @lifecycle
+    async def test_google_production_callbacks_bound_to_registered_client(self):
+        from pydantic import AnyUrl
+        from mcp.shared.auth import InvalidRedirectUriError
+        for path in ("r", "a"):
+            callback = GOOGLE + "/" + path + "/fixture-project"
+            body = {"redirect_uris":[callback],"application_type":"web","scope":"read:user",
+                    "token_endpoint_auth_method":"none","response_types":["code"]}
+            response = await self.http.post("/register", json=body)
+            self.assertEqual(response.status_code, 201)
+            registered = await self.auth.get_client(response.json()["client_id"])
+            self.assertEqual(str(registered.validate_redirect_uri(AnyUrl(callback))), callback)
+            with self.assertRaises(InvalidRedirectUriError):
+                registered.validate_redirect_uri(AnyUrl(GOOGLE + "/" + path + "/another-project"))
+        for callback in (GOOGLE+"/other/demo", "https://example.invalid/r/demo",
+                         "https://sub.oauth-redirect.googleusercontent.com/r/demo",
+                         "https://oauth-redirect-sandbox.googleusercontent.com/a/demo",
+                         GOOGLE+"/r/*"):
+            with self.subTest(callback=callback):
+                response = await self.http.post("/register", json=dict(body, redirect_uris=[callback]))
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["error"], "invalid_redirect_uri")
+        for p in (GOOGLE+"/*","https://*.googleusercontent.com/r/*",GOOGLE+"/other/*"):
+            with self.assertRaises(ValueError):
+                native["_redirect_policy"]([p])
 
     @lifecycle
     async def test_metadata_and_denials(self):
