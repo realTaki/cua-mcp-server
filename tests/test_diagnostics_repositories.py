@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import shlex
+import runpy
 import sys
 import types
 import unittest
@@ -69,7 +70,7 @@ class RepoChecks(unittest.TestCase):
             "probe":"cua-repo-status", "state":"ok", "branch":"main", "head":"a"*40,
             "tracked_changes":0, "untracked_entries":0,
             "cached_origin_main":"a"*40, "public_remote_main":"a"*40,
-        }))], "is_error":False}
+        }) + "\n[exit 0]")], "is_error":False}
         class Native:
             def __init__(self, endpoint, timeout):
                 if endpoint != "http://127.0.0.1:18000/mcp":
@@ -92,6 +93,28 @@ class RepoChecks(unittest.TestCase):
             self.assertEqual(shlex.split(args["command"]), [
                 "/usr/bin/python3", "-I", "-c", n["REPO_PROBE"],
                 conf["repositories"][alias]["path"], conf["repositories"][alias].get("public_github","")])
+
+    def test_space_bash_json_framing(self):
+        # CUA Spaces space_bash returns text: stdout, optional stderr, and [exit N].
+        with patch.dict(sys.modules, {"fastmcp": stub}):
+            project = runpy.run_path(str(Path(__file__).resolve().parents[1] / "diagnostics/project_tools.py"))
+        marker = lambda d: d.get("probe") == "cua-project-v1"
+        for tag, decode in (
+            ("cua-repo-status", n["probe_payload"]),
+            ("cua-project-v1", lambda x: project["_find"](x, marker, space_bash=True)),
+        ):
+            row = {"probe": tag, "state": "ok", "text": "proof\n[exit 6]"}
+            body = json.dumps(row)
+            for value in (row, body, body+"\n[exit 0]", body+"\r\n[exit 0]\r\n"):
+                with self.subTest(tag=tag, positive=value):
+                    self.assertEqual(decode({"content": [{"text": value}]}), row)
+            for value in (body+"\n[exit 1]", body+"\n[signal 9]", body+"\n[stderr]\nerr\n[exit 0]",
+                          body+"\n"+body+"\n[exit 0]", "noise\n"+body+"\n[exit 0]",
+                          body+"\n[exit 0]\ntrailing", "x"*81000+"\n[exit 0]"):
+                with self.subTest(tag=tag, negative=value[:32]):
+                    self.assertIsNone(decode({"content": [{"text": value}]}))
+        # space_job is a JSON contract, not shell output.
+        self.assertIsNone(project["_find"]('{"job":"valid"}\n[exit 0]', lambda x: "job" in x))
 
     def test_rpc_cannot_select_other_repos_or_inject_args(self):
         configs = self.config()["repositories"]

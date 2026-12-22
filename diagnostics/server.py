@@ -182,6 +182,9 @@ def probe_payload(x, depth=0):
     if depth > 8:
         return None
     if type(x) is str and len(x) < 16384:
+        # Native space_bash appends a status line to stdout. Accept only a
+        # successful, single JSON document; stderr and nonzero exits fail closed.
+        x = x.rstrip("\r\n").removesuffix("\n[exit 0]")
         try:
             return probe_payload(json.loads(x), depth + 1)
         except (ValueError, RecursionError):

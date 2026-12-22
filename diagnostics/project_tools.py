@@ -194,24 +194,26 @@ def _command(op, p, repo, spec):
                        json.dumps(spec,sort_keys=True,separators=(",",":"))))
 
 
-def _find(value, predicate, depth=0):
+def _find(value, predicate, depth=0, *, space_bash=False):
     if depth > 5:
         return None
     if isinstance(value, str):
         if len(value) > 80000:
             return None
+        if space_bash:
+            value=value.rstrip("\r\n").removesuffix("\n[exit 0]")
         try: parsed=json.loads(value)
         except (ValueError,RecursionError): return None
-        return None if isinstance(parsed,str) else _find(parsed,predicate,depth+1)
+        return None if isinstance(parsed,str) else _find(parsed,predicate,depth+1,space_bash=space_bash)
     if type(value) is dict:
         if predicate(value):
             return value
         for k in ("content","structuredContent","result","data","value","stdout","text","output"):
-            v=_find(value.get(k),predicate,depth+1)
+            v=_find(value.get(k),predicate,depth+1,space_bash=space_bash)
             if v is not None: return v
     elif isinstance(value,list):
         for child in value[:10]:
-            v=_find(child,predicate,depth+1)
+            v=_find(child,predicate,depth+1,space_bash=space_bash)
             if v is not None: return v
     return None
 
@@ -254,7 +256,7 @@ async def _inner(srv, name, args):
         source = name=="read_project_source"
         spec=p["sources" if source else "artifacts"][args["name"]]
         call = {"space":space,"command":_command("source" if source else "artifact",p,repo,spec),"timeout":12}
-        raw=_find(_view(await native.call_tool("space_bash",call)),lambda x:x.get("probe")=="cua-project-v1")
+        raw=_find(_view(await native.call_tool("space_bash",call)),lambda x:x.get("probe")=="cua-project-v1",space_bash=True)
         if (raw is None or raw.get("state")!="ok" or raw.get("revision")!=p["revision"] or
                 type(raw.get("text")) is not str or len(raw["text"].encode("utf-8"))>MAX_RESULT):
             return {"state":"unavailable","revision":p["revision"]}
