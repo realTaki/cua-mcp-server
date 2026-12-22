@@ -1,0 +1,346 @@
+diff --git a/internal/mcp/handler_token.go b/internal/mcp/handler_token.go
+--- a/internal/mcp/handler_token.go
++++ b/internal/mcp/handler_token.go
+@@ -309,6 +309,25 @@
+ 		Host:                 authReq.GetHost(),
+ 	}
+ 
++	// Bind GitHub grants at verified code exchange, never by searching for
++	// another session of that user. Keep upstream tokens off this record.
++	if srv.getAuthenticator != nil {
++		auth, err := srv.getAuthenticator(ctx, session.IdpId)
++		if err != nil || auth == nil {
++			http.Error(w, "identity provider unavailable", http.StatusServiceUnavailable)
++			return
++		}
++		if auth.Name() == "github" {
++			if session.Id == "" || session.Id != authReq.SessionId || session.UserId == "" ||
++				session.UserId != authReq.UserId || session.GetRefreshDisabled() {
++				oauth21.ErrorResponse(w, http.StatusBadRequest, oauth21.InvalidGrant)
++				return
++			}
++			refreshTokenRecord.GithubSessionId = session.Id
++			refreshTokenRecord.UpstreamRefreshToken = ""
++		}
++	}
++
+ 	log.Ctx(ctx).Debug().
+ 		Str("refresh-token-id", refreshTokenRecord.Id).
+ 		Str("user-id", refreshTokenRecord.UserId).
+@@ -590,7 +609,7 @@
+ 		Msg("mcp/token/refresh: session obtained, proceeding with token rotation")
+ 
+ 	// Update the refresh token record with the new session's upstream token (if rotated)
+-	if newSession.GetOauthToken().GetRefreshToken() != "" {
++	if refreshTokenRecord.GithubSessionId == "" && newSession.GetOauthToken().GetRefreshToken() != "" {
+ 		log.Ctx(ctx).Debug().Msg("mcp/token/refresh: updating upstream refresh token from new session")
+ 		refreshTokenRecord.UpstreamRefreshToken = newSession.GetOauthToken().GetRefreshToken()
+ 	}
+@@ -606,6 +625,7 @@
+ 		ExpiresAt:            timestamppb.New(time.Now().Add(RefreshTokenTTL)),
+ 		Scopes:               refreshTokenRecord.Scopes,
+ 		Host:                 refreshTokenRecord.Host,
++		GithubSessionId:      refreshTokenRecord.GithubSessionId,
+ 	}
+ 
+ 	log.Ctx(ctx).Debug().
+@@ -673,6 +693,10 @@
+ 		Bool("has-upstream-refresh-token", refreshTokenRecord.UpstreamRefreshToken != "").
+ 		Msg("mcp/session: recreating session from refresh token")
+ 
++	if refreshTokenRecord.GithubSessionId != "" {
++		return srv.reuseGitHubSession(ctx, refreshTokenRecord)
++	}
++
+ 	// For now, we need to create a new session since we don't track the original session ID
+ 	// The session will be created using the upstream refresh token
+ 
+@@ -718,6 +742,10 @@
+ 			Str("idp-id", refreshTokenRecord.IdpId).
+ 			Msg("mcp/session: authenticator is nil")
+ 		return nil, 0, fmt.Errorf("authenticator is nil for IdP %q", refreshTokenRecord.IdpId)
++	}
++
++	if authenticator.Name() == "github" {
++		return nil, 0, errors.New("unbound GitHub grant requires sign-in")
+ 	}
+ 
+ 	log.Ctx(ctx).Debug().Msg("mcp/session: refreshing upstream OAuth token")
+diff --git a/internal/mcp/github_bound_session.go b/internal/mcp/github_bound_session.go
+new file mode 100644
+--- /dev/null
++++ b/internal/mcp/github_bound_session.go
+@@ -0,0 +1,55 @@
++package mcp
++
++import (
++	"context"
++	"errors"
++	"time"
++
++	oauth21proto "github.com/pomerium/pomerium/internal/oauth21/gen"
++	"github.com/pomerium/pomerium/pkg/grpc/session"
++	"github.com/pomerium/pomerium/pkg/identity/manager"
++)
++
++// A GitHub OAuth App grant is not an upstream refreshable OIDC token.
++// Revalidate, but never rewrite, extend, or recreate the interactive session.
++func (srv *Handler) reuseGitHubSession(ctx context.Context, record *oauth21proto.MCPRefreshToken) (*session.Session, uint64, error) {
++	denied := errors.New("GitHub grant requires interactive sign-in")
++	if record.GithubSessionId == "" || record.IdpId == "" || record.UserId == "" ||
++		record.UpstreamRefreshToken != "" || srv.getAuthenticator == nil {
++		return nil, 0, denied
++	}
++	valid := func(s *session.Session) bool {
++		return s != nil && s.Id == record.GithubSessionId && s.UserId == record.UserId &&
++			s.IdpId == record.IdpId && !s.GetRefreshDisabled() && s.GetExpiresAt().IsValid() &&
++			s.GetExpiresAt().AsTime().After(time.Now()) && s.Validate() == nil &&
++			s.GetOauthToken().GetAccessToken() != ""
++	}
++	s, version, err := srv.storage.GetSession(ctx, record.GithubSessionId)
++	if err != nil || !valid(s) {
++		return nil, 0, denied
++	}
++	auth, err := srv.getAuthenticator(ctx, s.IdpId)
++	if err != nil || auth == nil || auth.Name() != "github" {
++		return nil, 0, denied
++	}
++	// GitHub's real provider merges /user and /user/emails into this target.
++	var owner struct {
++		Subject string `json:"sub"`
++		Login   string `json:"preferred_username"`
++	}
++	if err := auth.UpdateUserInfo(ctx, manager.FromOAuthToken(s.OauthToken), &owner); err != nil ||
++		owner.Subject != s.UserId || owner.Login == "" {
++		return nil, 0, denied
++	}
++	logins := s.GetClaims()["preferred_username"].GetValues()
++	if len(logins) != 1 || logins[0].GetStringValue() != owner.Login {
++		return nil, 0, denied
++	}
++	// Re-read after the network operation: never resurrect a deleted session
++	// and retry sign-in if the verified record changed concurrently.
++	now, rev, err := srv.storage.GetSession(ctx, s.Id)
++	if err != nil || rev != version || !valid(now) {
++		return nil, 0, denied
++	}
++	return now, rev, nil
++}
+diff --git a/internal/mcp/github_bound_session_test.go b/internal/mcp/github_bound_session_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/mcp/github_bound_session_test.go
+@@ -0,0 +1,154 @@
++package mcp
++
++import (
++	"context"
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/require"
++	"google.golang.org/protobuf/types/known/timestamppb"
++
++	oauth21proto "github.com/pomerium/pomerium/internal/oauth21/gen"
++	"github.com/pomerium/pomerium/internal/opaquetoken"
++	rfc7591v1 "github.com/pomerium/pomerium/internal/rfc7591"
++	"github.com/pomerium/pomerium/pkg/cryptutil"
++	"github.com/pomerium/pomerium/pkg/grpc/session"
++	"github.com/pomerium/pomerium/pkg/identity"
++	"github.com/pomerium/pomerium/pkg/identity/oauth"
++	githubidp "github.com/pomerium/pomerium/pkg/identity/oauth/github"
++)
++
++func TestBoundGitHubRefresh(t *testing.T) {
++	for _, scenario := range []string{"twice", "missing", "expired", "disabled", "subject mismatch", "username changed", "upstream revocation", "legacy record", "local revocation after rotation", "stable identity mismatch"} {
++		t.Run(scenario, func(t *testing.T) {
++			ctx := context.Background()
++			db := setupTestDatabroker(ctx, t)
++			var calls atomic.Int32
++			var revoked atomic.Bool
++			hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				if revoked.Load() || r.Header.Get("Authorization") != "token synthetic-local-access" {
++					w.WriteHeader(401)
++					return
++				}
++				switch r.URL.Path {
++				case "/user":
++					calls.Add(1)
++					name, subject := "owner", "node-123"
++					if scenario == "username changed" {
++						name = "different"
++					}
++					if scenario == "stable identity mismatch" {
++						subject = "node-different"
++					}
++					_ = json.NewEncoder(w).Encode(map[string]string{"login": name, "node_id": subject})
++				case "/user/emails":
++					_, _ = w.Write([]byte("[]"))
++				default:
++					w.WriteHeader(404)
++				}
++			}))
++			defer hub.Close()
++			u, _ := url.Parse(hub.URL)
++			idp, err := githubidp.New(ctx, &oauth.Options{ProviderURL: hub.URL, RedirectURL: u})
++			require.NoError(t, err)
++			cipher, err := cryptutil.NewAEADCipher(cryptutil.NewKey())
++			require.NoError(t, err)
++			h := &Handler{storage: db, cipher: cipher, getAuthenticator: func(context.Context, string) (identity.Authenticator, error) { return idp, nil }}
++			cid, err := db.RegisterClient(ctx, &rfc7591v1.ClientRegistration{ResponseMetadata: &rfc7591v1.Metadata{TokenEndpointAuthMethod: new("none")}})
++			require.NoError(t, err)
++			s := session.Create("github-idp", "original", "node-123", time.Now(), time.Hour)
++			s.OauthToken = &session.OAuthToken{AccessToken: "synthetic-local-access", ExpiresAt: timestamppb.New(time.Now().Add(time.Hour))}
++			s.AddClaims(identity.FlattenedClaims{"preferred_username": {"owner"}})
++			_, err = db.PutSession(ctx, s)
++			require.NoError(t, err)
++			verifier := "test-code-verifier-long-enough-for-pkce-github"
++			reqID, err := db.CreateAuthorizationRequest(ctx, &oauth21proto.AuthorizationRequest{ClientId: cid, UserId: s.UserId, SessionId: s.Id, Host: "mcp.example.org", CodeChallenge: new(computeS256Challenge(verifier)), CodeChallengeMethod: new("S256")})
++			require.NoError(t, err)
++			ac, err := opaquetoken.Seal(opaquetoken.TypeAuthorization, reqID, time.Now().Add(time.Minute), cid, cipher, 0)
++			require.NoError(t, err)
++			send := func(v url.Values) (int, map[string]any) {
++				r := httptest.NewRequest("POST", "/token", strings.NewReader(v.Encode()))
++				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
++				w := httptest.NewRecorder()
++				h.Token(w, r)
++				var m map[string]any
++				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &m))
++				return w.Code, m
++			}
++			code, data := send(url.Values{"client_id": {cid}, "grant_type": {"authorization_code"}, "code": {ac}, "code_verifier": {verifier}})
++			require.Equal(t, 200, code)
++			rt := data["refresh_token"].(string)
++			record := func(token string) *oauth21proto.MCPRefreshToken {
++				handle, e := h.DecryptRefreshToken(token, cid)
++				require.NoError(t, e)
++				x, e := db.GetMCPRefreshToken(ctx, handle.Id)
++				require.NoError(t, e)
++				return x
++			}
++			first := record(rt)
++			require.Equal(t, s.Id, first.GithubSessionId)
++			require.Empty(t, first.UpstreamRefreshToken)
++			original, version, err := db.GetSession(ctx, s.Id)
++			require.NoError(t, err)
++			refresh := func(tok string) (int, map[string]any) {
++				return send(url.Values{"client_id": {cid}, "grant_type": {"refresh_token"}, "refresh_token": {tok}})
++			}
++			switch scenario {
++			case "missing":
++				require.NoError(t, session.Delete(ctx, db.client(), s.Id))
++			case "expired":
++				s.ExpiresAt = timestamppb.New(time.Now().Add(-time.Minute))
++				_, err = db.PutSession(ctx, s)
++			case "disabled":
++				s.RefreshDisabled = true
++				_, err = db.PutSession(ctx, s)
++			case "subject mismatch":
++				s.UserId = "another-node"
++				_, err = db.PutSession(ctx, s)
++			case "upstream revocation":
++				revoked.Store(true)
++			case "legacy record":
++				first.GithubSessionId = ""
++				first.UpstreamRefreshToken = "synthetic-legacy"
++				err = db.PutMCPRefreshToken(ctx, first)
++			}
++			require.NoError(t, err)
++			if scenario == "twice" || scenario == "local revocation after rotation" {
++				for i := 0; i < 2; i++ {
++					old := rt
++					code, data = refresh(old)
++					require.Equal(t, 200, code)
++					sid, v, e := h.GetSessionAndVersionFromAccessToken(data["access_token"].(string), "mcp.example.org")
++					require.NoError(t, e)
++					require.Equal(t, s.Id, sid)
++					require.Equal(t, version, v)
++					require.LessOrEqual(t, data["expires_in"].(float64), float64(time.Until(original.ExpiresAt.AsTime()).Seconds()+1))
++					rt = data["refresh_token"].(string)
++					require.NotEqual(t, old, rt)
++					require.True(t, record(old).Revoked)
++					require.Empty(t, record(rt).UpstreamRefreshToken)
++					require.Equal(t, s.Id, record(rt).GithubSessionId)
++				}
++				require.Equal(t, int32(2), calls.Load())
++				cur, v, e := db.GetSession(ctx, s.Id)
++				require.NoError(t, e)
++				require.Equal(t, version, v)
++				require.Equal(t, original.ExpiresAt.AsTime(), cur.ExpiresAt.AsTime())
++				if scenario == "twice" {
++					return
++				}
++				require.NoError(t, session.Delete(ctx, db.client(), s.Id))
++			}
++			code, data = refresh(rt)
++			require.Equal(t, 400, code)
++			require.Equal(t, "invalid_grant", data["error"])
++			require.NotContains(t, data, "access_token")
++		})
++	}
++}
+diff --git a/internal/oauth21/proto/mcp_refresh_token.proto b/internal/oauth21/proto/mcp_refresh_token.proto
+--- a/internal/oauth21/proto/mcp_refresh_token.proto
++++ b/internal/oauth21/proto/mcp_refresh_token.proto
+@@ -48,4 +48,7 @@
+ 
+   // The host of the authorization request this refresh token descends from
+   string host = 10;
++
++  // Exact interactive session bound to this GitHub grant; not an OAuth token.
++  string github_session_id = 11;
+ }
+diff --git a/internal/oauth21/gen/mcp_refresh_token.pb.go b/internal/oauth21/gen/mcp_refresh_token.pb.go
+--- a/internal/oauth21/gen/mcp_refresh_token.pb.go
++++ b/internal/oauth21/gen/mcp_refresh_token.pb.go
+@@ -46,9 +46,11 @@
+ 	// Whether this refresh token has been revoked
+ 	Revoked bool `protobuf:"varint,9,opt,name=revoked,proto3" json:"revoked,omitempty"`
+ 	// The host of the authorization request this refresh token descends from
+-	Host          string `protobuf:"bytes,10,opt,name=host,proto3" json:"host,omitempty"`
+-	unknownFields protoimpl.UnknownFields
+-	sizeCache     protoimpl.SizeCache
++	Host string `protobuf:"bytes,10,opt,name=host,proto3" json:"host,omitempty"`
++	// Exact interactive session bound to this GitHub grant; not an OAuth token.
++	GithubSessionId string `protobuf:"bytes,11,opt,name=github_session_id,json=githubSessionId,proto3" json:"github_session_id,omitempty"`
++	unknownFields   protoimpl.UnknownFields
++	sizeCache       protoimpl.SizeCache
+ }
+ 
+ func (x *MCPRefreshToken) Reset() {
+@@ -151,11 +153,18 @@
+ 	return ""
+ }
+ 
++func (x *MCPRefreshToken) GetGithubSessionId() string {
++	if x != nil {
++		return x.GithubSessionId
++	}
++	return ""
++}
++
+ var File_mcp_refresh_token_proto protoreflect.FileDescriptor
+ 
+ const file_mcp_refresh_token_proto_rawDesc = "" +
+ 	"\n" +
+-	"\x17mcp_refresh_token.proto\x12\aoauth21\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x82\x03\n" +
++	"\x17mcp_refresh_token.proto\x12\aoauth21\x1a\x1bbuf/validate/validate.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xae\x03\n" +
+ 	"\x0fMCPRefreshToken\x12\x1a\n" +
+ 	"\x02id\x18\x01 \x01(\tB\n" +
+ 	"\xbaH\a\xc8\x01\x01r\x02\x10\x01R\x02id\x12#\n" +
+@@ -171,7 +180,8 @@
+ 	"\x06scopes\x18\b \x03(\tR\x06scopes\x12\x18\n" +
+ 	"\arevoked\x18\t \x01(\bR\arevoked\x12\x12\n" +
+ 	"\x04host\x18\n" +
+-	" \x01(\tR\x04hostB\x92\x01\n" +
++	" \x01(\tR\x04host\x12*\n" +
++	"\x11github_session_id\x18\v \x01(\tR\x0fgithubSessionIdB\x92\x01\n" +
+ 	"\vcom.oauth21B\x14McpRefreshTokenProtoP\x01Z1github.com/pomerium/pomerium/internal/oauth21/gen\xa2\x02\x03OXX\xaa\x02\aOauth21\xca\x02\aOauth21\xe2\x02\x13Oauth21\\GPBMetadata\xea\x02\aOauth21b\x06proto3"
+ 
+ var (
