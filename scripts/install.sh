@@ -1,6 +1,6 @@
 #!/bin/bash
-# 在 example-gateway 上把服务装好（可重复执行）。先要有 ~/.config/cua-mcp-server/ 里的
-#   github-client-id、github-client-secret；pomerium.env、cookie/shared secret 缺了会自动生成。
+# Install the gateway services on the designated host. Safe to rerun after supplying the OAuth credential files.
+# If absent, the script creates the environment file and the cookie and shared secrets.
 set -euo pipefail
 R=$(cd "$(dirname "$0")/.." && pwd)
 C=$HOME/.config/cua-mcp-server

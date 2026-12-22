@@ -1,7 +1,7 @@
 #!/bin/bash
-# 公网入口挂在独立的 Tailscale 节点 "cua"（cua-mcp-tailscaled.service，用户态 tailscaled）上：
-# 443 是 MCP 入口，8443 是登录回调，都转到本机 Pomerium。Funnel 配置存在该节点的 state 里，重启后自动恢复。
-# 用法：scripts/funnel.sh on | off | status
+# The public ingress uses a dedicated, user-mode Tailscale node managed by cua-mcp-tailscaled.service.
+# Forward the HTTPS and OAuth callback listeners to Pomerium. Funnel retains its setup in the node's state.
+# Usage: scripts/funnel.sh on | off | status
 set -euo pipefail
 TS="tailscale --socket=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cua-tailscaled.sock"
 case "${1:-status}" in

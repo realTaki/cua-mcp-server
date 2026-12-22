@@ -1,13 +1,13 @@
 [Unit]
 Description=cua-mcp-server: Pomerium (OAuth for MCP, GitHub login)
-# Wants 而不是 Requires：gateway / mcp-proxy / cua daemon 重启时不连带重启 Pomerium（期间只短暂 502，登录不受影响）
+# Use Wants so upstream service restarts do not also restart Pomerium or interrupt its sessions.
 Wants=cua-mcp-gateway.service cua-mcp-tailscaled.service
 After=cua-mcp-gateway.service cua-mcp-tailscaled.service
 
 [Service]
 Type=simple
 EnvironmentFile=%h/.config/cua-mcp-server/pomerium.env
-# 持久化数据存储目录：~/.local/state/cua-mcp-server/pomerium-databroker（700）
+# systemd creates the persistent databroker state directory with mode 0700.
 StateDirectory=cua-mcp-server/pomerium-databroker
 StateDirectoryMode=0700
 ExecStart=%h/.local/bin/pomerium --config /srv/cua-mcp-example/config/pomerium.yaml

@@ -1,10 +1,10 @@
-# Pomerium：对外的 MCP 授权网关（GitHub 登录，只放行 example-operator）
-# 密钥都在 ~/.config/cua-mcp-server/（600 权限），不在仓库里。
-# Client ID 通过 systemd 的 EnvironmentFile 以 IDP_CLIENT_ID 注入。
+# Pomerium authorizes external MCP clients using GitHub sign-in and an explicit allowlist.
+# Store secret files outside the repository with owner-only permissions (0600).
+# The systemd EnvironmentFile supplies the client ID as IDP_CLIENT_ID.
 
-address: 127.0.0.1:18443          # 只听本机，Tailscale Funnel 把 443 和 8443 转进来
+address: 127.0.0.1:18443          # Listen on loopback; Funnel forwards HTTPS and OAuth callback traffic.
 grpc_address: 127.0.0.1:18444
-insecure_server: true             # TLS 由 Funnel 终结
+insecure_server: true             # TLS terminates at Funnel.
 
 authenticate_service_url: https://mcp.example.net:8443
 
@@ -12,19 +12,19 @@ idp_provider: github
 idp_client_secret_file: /home/cua-example/.config/cua-mcp-server/github-client-secret
 cookie_secret_file: /home/cua-example/.config/cua-mcp-server/cookie-secret
 shared_secret_file: /home/cua-example/.config/cua-mcp-server/shared-secret
-# signing_key 不单独设：官方默认从 shared_secret 派生，shared_secret 固定在文件里，所以签名密钥也固定。
+# The signing key is derived from the file-backed shared secret unless configured separately.
 
-# 数据存储（databroker）用官方的 file 后端（pebble），重启后登录会话、claude.ai 的动态注册客户端和刷新令牌都还在。
-# 默认的 memory 后端每次重启全丢，claude.ai 就得重新授权。目录由 systemd 的 StateDirectory 建（700）。
+# The file-backed databroker retains sessions, dynamic registrations, and refresh tokens across restarts.
+# The in-memory backend loses state on restart. systemd creates this state directory with mode 0700.
 databroker_storage_type: file
 databroker_storage_connection_string: file:///home/cua-example/.local/state/cua-mcp-server/pomerium-databroker
 
-# 会话时长 = 发给 claude.ai 的访问令牌时长（默认 14h）。GitHub OAuth App 不给刷新令牌，
-# Pomerium 的 MCP 刷新要靠上游刷新令牌才能续，所以到期就只能重新授权。
-# 设成一年（和 Pomerium 自己的 MCP 刷新令牌一样长）。要提前作废：删 databroker 目录或换 shared-secret。
+# The session lifetime bounds the issued access token lifetime (14 hours by default).
+# The GitHub OAuth application does not supply upstream refresh tokens to extend that session.
+# This deployment uses a one-year lifetime. Changing shared state or signing material can invalidate sessions.
 cookie_expire: 8760h
 
-# 读完整个请求（含请求体）的时限，默认 30s，上传大文件会被 408。传文件上限 250 MB，给 30 分钟。
+# This timeout covers the full request body. The 30-second default can terminate large uploads prematurely.
 # /f/ tokens and OAuth values must not be written to request logs (path, query,
 # referer, and headers are deliberately omitted). Keep request/route correlation.
 access_log_fields:
@@ -45,14 +45,14 @@ authorize_log_fields:
 timeout_read: 30m
 
 runtime_flags:
-  mcp_dynamic_client_registration: true   # claude.ai 用动态注册接入
+  mcp_dynamic_client_registration: true   # Enables OAuth dynamic client registration for the Claude connector.
 
 mcp_allowed_client_id_domains:
-  - claude.ai                             # claude.ai 也可能用 CIMD
+  - claude.ai                             # The Claude connector can also use a client ID metadata document (CIMD).
 
 routes:
-  # 一次性传文件链接（files/cua_files.py）。链接里的令牌就是凭证：只能用一次、几分钟过期、绑定一个路径，
-  # 所以这一条不走 GitHub 登录。要放在 MCP 路由前面。
+  # File transfer URLs are single-use credentials bound to one path and a short lifetime.
+  # The transfer route checks the URL token instead of GitHub sign-in. Keep it above the MCP route.
   - name: files
     from: https://mcp.example.net
     prefix: /f/
@@ -68,7 +68,7 @@ routes:
     mcp:
       server:
         path: /mcp
-        max_request_bytes: 16777216     # 16 MiB；默认只有 4 KiB，稍长的命令或上传文件就 413
+        max_request_bytes: 16777216     # 16 MiB; the 4 KiB default is too small for larger requests.
     policy:
       - allow:
           and:
