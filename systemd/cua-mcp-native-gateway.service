@@ -1,0 +1,21 @@
+[Unit]
+Description=CUA native GitHub OAuth gateway (separate loopback listener)
+After=cua-mcp-proxy.service
+Wants=cua-mcp-proxy.service
+
+[Service]
+Type=simple
+Environment=DO_NOT_TRACK=1
+Environment=FASTMCP_LOG_LEVEL=WARNING
+Environment=CUA_GATEWAY_PORT=18602
+Environment=FASTMCP_HOME=%h/.local/state/cua-mcp-native-oauth
+StateDirectory=cua-mcp-native-oauth
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ExecStart=/usr/bin/python3 -I %h/.local/share/cua-mcp-server/repo/scripts/deploy.py run %h/.local/share/cua-mcp-server/native-gateway-venv/bin/python -I %h/.local/share/cua-mcp-server/repo/gateway/gateway.py --native-oauth
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

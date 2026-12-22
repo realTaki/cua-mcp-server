@@ -10,7 +10,7 @@ Layer 2: every other cua tool, folded behind two tools from FastMCP's BM25 searc
 Backend: the existing mcp-proxy (`cua daemon mcp` over HTTP on 127.0.0.1:18600). This serves
 stateless streamable HTTP on 127.0.0.1:18601/mcp; Pomerium's /mcp route points here.
 """
-import base64, binascii, copy, json, os, shlex, struct, subprocess
+import base64, binascii, copy, json, os, shlex, struct, subprocess, sys
 from dataclasses import replace
 from typing import Annotated, Any
 
@@ -197,8 +197,27 @@ class TwoLayers(BM25SearchTransform):
         return Tool.from_function(fn=call_more_tool, name=self._call_tool_name)
 
 
+def _configured_auth():
+    mode = "native-github" if __name__ == "__main__" and sys.argv[1:] == ["--native-oauth"] else os.environ.get("CUA_GATEWAY_AUTH_MODE", "external-proxy")
+    if __name__ == "__main__" and sys.argv[1:] not in ([], ["--native-oauth"]):
+        raise ValueError("Unknown gateway invocation")
+    if mode == "external-proxy" and os.environ.get("CUA_GATEWAY_PORT", "18601") != "18601":
+        raise ValueError("The external-proxy listener is restricted to its existing port")
+    if mode == "native-github" and os.environ.get("CUA_GATEWAY_PORT", "18602") == "18601":
+        raise ValueError("Native OAuth needs a separate loopback port")
+    if mode == "external-proxy":  # Existing loopback gateway protected by the edge
+        return None
+    if mode != "native-github":
+        raise ValueError("Unknown CUA_GATEWAY_AUTH_MODE")
+    # The deployed interpreter uses -I, so do not depend on cwd/PYTHONPATH.
+    from pathlib import Path
+    from runpy import run_path
+    return run_path(str(Path(__file__).resolve().with_name("native_oauth.py")))["create_native_auth"]()
+
+
 mcp = FastMCP(
     "cua",
+    auth=_configured_auth(),
     instructions=(
         "Everyday tools are listed "
         "directly; find_more_tools/call_more_tool reach the rest. To move a file between your own computer "
@@ -270,9 +289,18 @@ mcp.add_transform(GeminiSafeSchemas())
 mcp.add_middleware(ScreenshotCompatibility())
 
 if __name__ == "__main__":
-    mcp.run(transport="http", host="127.0.0.1", port=int(os.environ.get("CUA_GATEWAY_PORT", "18601")),
+    runtime = {}
+    if mcp.auth:
+        from mcp.server.transport_security import RequestBodyLimitMiddleware
+        from starlette.middleware import Middleware as ASGIMiddleware
+        from urllib.parse import urlsplit
+        origin = os.environ["CUA_PUBLIC_ORIGIN"]
+        runtime = {"host_origin_protection": True, "allowed_hosts": [urlsplit(origin).netloc],
+                   "allowed_origins": [origin],
+                   "middleware": [ASGIMiddleware(RequestBodyLimitMiddleware, max_body_size=16 * 1024 * 1024)]}
+    mcp.run(transport="http", host="127.0.0.1", port=int(os.environ.get("CUA_GATEWAY_PORT", "18602" if mcp.auth else "18601")),
             path="/mcp", show_banner=False,
             # Stateless: no Mcp-Session-Id to lose. Gemini kept sending session IDs the server no longer
             # knew (404), then retried without its token (401) and reported "session terminated".
             # Nothing here needs server-to-client streams, and the backend client is per request anyway.
-            stateless_http=True)
+            stateless_http=True, uvicorn_config={"access_log": False, "proxy_headers": False}, **runtime)
