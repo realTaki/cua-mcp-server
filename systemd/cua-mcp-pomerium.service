@@ -10,7 +10,8 @@ EnvironmentFile=%h/.config/cua-mcp-server/pomerium.env
 # systemd creates the persistent databroker state directory with mode 0700.
 StateDirectory=cua-mcp-server/pomerium-databroker
 StateDirectoryMode=0700
-ExecStart=%h/.local/bin/pomerium --config /srv/cua-mcp-example/config/pomerium.yaml
+ExecStartPre=/usr/bin/python3 -I %h/.local/share/cua-mcp-server/repo/scripts/deploy.py render
+ExecStart=%h/.local/bin/pomerium --config %h/.config/cua-mcp-server/pomerium.generated.yaml
 Restart=always
 RestartSec=5
 

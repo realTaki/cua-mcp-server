@@ -7,7 +7,7 @@ After=cua-mcp-proxy.service
 Type=simple
 Environment=DO_NOT_TRACK=1
 Environment=FASTMCP_LOG_LEVEL=WARNING
-ExecStart=%h/.local/share/cua-mcp-server/gateway-venv/bin/python -I /srv/cua-mcp-example/gateway/gateway.py
+ExecStart=/usr/bin/python3 -I %h/.local/share/cua-mcp-server/repo/scripts/deploy.py run %h/.local/share/cua-mcp-server/gateway-venv/bin/python -I %h/.local/share/cua-mcp-server/repo/gateway/gateway.py
 Restart=always
 RestartSec=5
 

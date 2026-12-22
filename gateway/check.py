@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a cua gateway: tools/list against Gemini's schema subset, plus a few real calls.
 Usage: check.py [URL]   (default http://127.0.0.1:18601/mcp)"""
-import asyncio, json, sys
+import asyncio, json, os, sys
 from fastmcp import Client
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:18601/mcp"
@@ -49,7 +49,7 @@ async def main():
         if not expected <= names or bad:
             raise CheckFailed(f"catalog validation failed: missing={sorted(expected - names)}, schema_errors={bad}")
         print(f"tools/list: {len(tools)} tools; validated schema")
-        for space in ("example-gateway", "example-worker"):
+        for space in filter(None, os.environ.get("CUA_SPACE_NAMES", "").split(",")):
             result = await client.call_tool("space_bash", {"space": space, "command": "hostname", "timeout": 15})
             text = " ".join(getattr(item, "text", "") for item in result.content)
             if space not in text.split():

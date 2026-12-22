@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cua-mcp-gateway: the cua MCP tools in two layers, for Claude and Gemini alike.
+"""cua-mcp-gateway: two-layer tool discovery for remote MCP clients, including Claude and Gemini.
 
 Layer 1: ~25 everyday tools listed directly (names unchanged), with input schemas rewritten into
 the plain JSON-Schema subset Gemini accepts (no uint formats, no type arrays, no const/oneOf/anyOf,
@@ -26,7 +26,7 @@ from mcp.types import ImageContent, TextContent
 BACKEND = os.environ.get("CUA_GATEWAY_BACKEND", "http://127.0.0.1:18600/mcp")
 CUA_FILES = os.path.expanduser("~/bin/cua-files")
 SCREENSHOT = "computer_screenshot"
-SCREENSHOT_SPACES = ("example-gateway", "example-worker")
+SCREENSHOT_SPACES = tuple(filter(None, os.environ.get("CUA_SPACE_NAMES", "").split(",")))
 
 LAYER1 = [
     # Spaces, shell, files
@@ -200,7 +200,7 @@ class TwoLayers(BM25SearchTransform):
 mcp = FastMCP(
     "cua",
     instructions=(
-        "Two cua Spaces: example-gateway (the example host) and example-worker (the example host). Everyday tools are listed "
+        "Everyday tools are listed "
         "directly; find_more_tools/call_more_tool reach the rest. To move a file between your own computer "
         "and a Space without it passing through the model, call file_link and curl the returned URL."),
 )
@@ -210,8 +210,8 @@ mcp.add_provider(ProxyProvider(lambda: ProxyClient(BACKEND, forward_incoming_hea
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False})
 def file_link(
     op: Annotated[str, "upload or download"],
-    space: Annotated[str, "example-gateway or example-worker"],
-    path: Annotated[str, "Canonical absolute ordinary-file path below /srv/cua-transfer on that Space"],
+    space: Annotated[str, "A configured Space name"],
+    path: Annotated[str, "Canonical absolute ordinary-file path below its configured transfer root"],
     ttl_seconds: Annotated[int, "How long the link stays valid, 30 to 3600"] = 600,
     overwrite: Annotated[bool, "Upload only: replace an existing file"] = False,
 ) -> str:
@@ -223,8 +223,8 @@ def file_link(
     bearer credential. The file never passes through the model."""
     if op not in ("upload", "download"):
         raise ValueError("op must be upload or download")
-    if space not in ("example-gateway", "example-worker"):
-        raise ValueError("space must be example-gateway or example-worker")
+    if space not in SCREENSHOT_SPACES:
+        raise ValueError("space must be a configured Space name")
     cmd = [CUA_FILES, "mint", op, "--space", space, "--path", path, "--ttl", str(int(ttl_seconds))]
     if overwrite:
         cmd.append("--overwrite")
@@ -236,7 +236,7 @@ def file_link(
         # Only forward deliberately non-sensitive CLI hints. Never echo raw tool output.
         hint = (r.stderr or "").strip()
         safe_hints = {
-            "path must name a file below /srv/cua-transfer", "path must use canonical workspace components",
+            "path must name a file below the configured transfer root", "path must use canonical workspace components",
             "target must be an ordinary permitted file, not a symlink or directory",
             "target must be an ordinary file", "target is outside the allowed file boundary or invalid",
             "file not found", "file already exists", "file already exists (use --overwrite to replace it)",
@@ -250,7 +250,7 @@ def file_link(
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True})
 async def open_url(
-    space: Annotated[str, "example-gateway or example-worker"],
+    space: Annotated[str, "A configured Space name"],
     url: Annotated[str, "http:// or https:// address to open"],
     ctx: Context = None,  # type: ignore[assignment]
 ) -> str:

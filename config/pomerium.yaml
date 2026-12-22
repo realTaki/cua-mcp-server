@@ -1,3 +1,4 @@
+# Template: scripts/deploy.py renders a private runtime configuration from the deployment .env.
 # Pomerium authorizes external MCP clients using GitHub sign-in and an explicit allowlist.
 # Store secret files outside the repository with owner-only permissions (0600).
 # The systemd EnvironmentFile supplies the client ID as IDP_CLIENT_ID.
@@ -6,18 +7,18 @@ address: 127.0.0.1:18443          # Listen on loopback; Funnel forwards HTTPS an
 grpc_address: 127.0.0.1:18444
 insecure_server: true             # TLS terminates at Funnel.
 
-authenticate_service_url: https://mcp.example.net:8443
+authenticate_service_url: @@AUTH_ORIGIN@@
 
 idp_provider: github
-idp_client_secret_file: /home/cua-example/.config/cua-mcp-server/github-client-secret
-cookie_secret_file: /home/cua-example/.config/cua-mcp-server/cookie-secret
-shared_secret_file: /home/cua-example/.config/cua-mcp-server/shared-secret
+idp_client_secret_file: @@GITHUB_SECRET_FILE@@
+cookie_secret_file: @@COOKIE_SECRET_FILE@@
+shared_secret_file: @@SHARED_SECRET_FILE@@
 # The signing key is derived from the file-backed shared secret unless configured separately.
 
 # The file-backed databroker retains sessions, dynamic registrations, and refresh tokens across restarts.
 # The in-memory backend loses state on restart. systemd creates this state directory with mode 0700.
 databroker_storage_type: file
-databroker_storage_connection_string: file:///home/cua-example/.local/state/cua-mcp-server/pomerium-databroker
+databroker_storage_connection_string: @@DATABROKER_URI@@
 
 # The session lifetime bounds the issued access token lifetime (14 hours by default).
 # The GitHub OAuth application does not supply upstream refresh tokens to extend that session.
@@ -54,14 +55,14 @@ routes:
   # File transfer URLs are single-use credentials bound to one path and a short lifetime.
   # The transfer route checks the URL token instead of GitHub sign-in. Keep it above the MCP route.
   - name: files
-    from: https://mcp.example.net
+    from: @@PUBLIC_ORIGIN@@
     prefix: /f/
     to: http://127.0.0.1:18700
     allow_public_unauthenticated_access: true
     timeout: 0s
     idle_timeout: 0s
   - name: cua
-    from: https://mcp.example.net
+    from: @@PUBLIC_ORIGIN@@
     to: http://127.0.0.1:18601            # cua-mcp-gateway (FastMCP, two layers); rollback: 18600 = mcp-proxy
     timeout: 0s
     idle_timeout: 0s
@@ -72,4 +73,4 @@ routes:
     policy:
       - allow:
           and:
-            - claim/preferred_username: example-operator
+            - claim/preferred_username: @@GITHUB_USER@@

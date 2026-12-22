@@ -7,7 +7,7 @@ After=cua-mcp-daemon.service
 Type=simple
 Environment=DO_NOT_TRACK=1
 Environment=CUA_TELEMETRY=0
-ExecStart=/usr/bin/python3 -I /srv/cua-mcp-example/files/cua_files.py serve
+ExecStart=%h/.local/share/cua-mcp-server/repo/scripts/cua-files serve
 Restart=always
 RestartSec=5
 

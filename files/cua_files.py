@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single-use file transfers confined to ordinary files below /srv/cua-transfer."""
+"""Single-use file transfers confined to ordinary files below the configured transfer root."""
 import argparse
 import contextlib
 import hashlib
@@ -23,12 +23,13 @@ from urllib.parse import quote
 STATE = os.path.expanduser("~/.local/state/cua-mcp-server/files")
 TOKENS = os.path.join(STATE, "tokens")
 STAGE = os.path.join(STATE, "staging")
-BASE_URL = "https://mcp.example.net/f/"
-LOCAL_SPACE = "example-gateway"
-SPACES = frozenset((LOCAL_SPACE, "example-worker"))
-WORKSPACE = "/srv/cua-transfer"
-# The installed workspace temp path on the example host is this exact host-owned alias.
-TMP_ALIAS = {"example-worker": "/tmp"}
+PUBLIC_ORIGIN = os.environ.get("CUA_PUBLIC_ORIGIN", "")
+BASE_URL = PUBLIC_ORIGIN + "/f/"
+LOCAL_SPACE = os.environ.get("CUA_LOCAL_SPACE", "")
+SPACES = frozenset(filter(None, os.environ.get("CUA_SPACE_NAMES", "").split(",")))
+WORKSPACE = os.environ.get("CUA_TRANSFER_ROOT", "")
+TMP_ALIAS_HOST = os.environ.get("CUA_TMP_ALIAS_HOST", "")
+TMP_ALIAS_TARGET = os.environ.get("CUA_TMP_ALIAS_TARGET", "")
 CUA = os.path.expanduser("~/.local/bin/cua")
 MAX_TTL, DEFAULT_TTL = 3600, 600
 MAX_BYTES = 250 * 1024**2
@@ -53,8 +54,8 @@ def log(msg):
 
 def path_parts(path):
     prefix = WORKSPACE + "/"
-    if not isinstance(path, str) or not path.startswith(prefix) or len(path) > 4095:
-        raise TransferError(400, "path must name a file below /srv/cua-transfer")
+    if not WORKSPACE or not isinstance(path, str) or not path.startswith(prefix) or len(path) > 4095:
+        raise TransferError(400, "path must name a file below the configured transfer root")
     parts = path[len(prefix):].split("/")
     if any(p in ("", ".", "..") or any(ord(c) < 32 or ord(c) == 127 for c in p) for p in parts):
         raise TransferError(400, "path must use canonical workspace components")
@@ -62,8 +63,8 @@ def path_parts(path):
 
 
 def trusted_temp_alias(parts, fd):
-    """Open the one declared the example host alias if the link still matches it."""
-    expected = TMP_ALIAS.get(socket.gethostname()) if WORKSPACE == "/srv/cua-transfer" else None
+    """Open the declared trusted temporary alias when the link still matches it."""
+    expected = TMP_ALIAS_TARGET if TMP_ALIAS_HOST and socket.gethostname() == TMP_ALIAS_HOST else None
     if not expected or len(parts) < 2 or parts[0] != "tmp":
         return None
     st = os.stat("tmp", dir_fd=fd, follow_symlinks=False)
@@ -221,7 +222,8 @@ def remote(space, mode, path, value="0", *, src=None, dst=None, timeout=TRANSFER
         raise TransferError(400, "unknown remote space")
     path_parts(path)
     code = Path(__file__).read_text(encoding="utf-8")
-    argv = [CUA, "sandbox", "exec", "-i", space, "--", "python3", "-I", "-c",
+    argv = [CUA, "sandbox", "exec", "-i", space, "--", "env", f"CUA_TRANSFER_ROOT={WORKSPACE}", f"CUA_TMP_ALIAS_HOST={TMP_ALIAS_HOST}",
+            f"CUA_TMP_ALIAS_TARGET={TMP_ALIAS_TARGET}", "python3", "-I", "-c",
             code, "remote-helper", mode, path, value]
     try:
         result = subprocess.run(argv, stdin=src if src is not None else subprocess.DEVNULL,
@@ -488,6 +490,8 @@ def main():
     os.umask(0o077)
     if len(sys.argv) == 5 and sys.argv[1] == "remote-helper":
         sys.exit(remote_helper(*sys.argv[2:]))
+    if not PUBLIC_ORIGIN or not WORKSPACE or not LOCAL_SPACE or LOCAL_SPACE not in SPACES:
+        sys.exit("Use the deployment wrapper and its private .env configuration.")
     p = argparse.ArgumentParser(prog="cua-files")
     sp = p.add_subparsers(dest="cmd", required=True)
     m = sp.add_parser("mint", help="make a one-time link")

@@ -2,7 +2,7 @@
 
 CUA MCP Server gives authorized clients such as Claude and the Gemini app access to registered CUA Spaces over the Model Context Protocol (MCP). A client can run a command, work with files, or operate a desktop through the same MCP connection. A separate file service lets operators transfer files directly over HTTPS without passing the file contents through a model.
 
-This repository contains a FastMCP gateway, a file-transfer service, and operator configuration for one deployment pattern. The README examples use placeholders; some checked-in operator configuration is still deployment-specific. Review and replace those values before reuse or public release.
+This repository contains a FastMCP gateway, a file-transfer service, and operator configuration for one deployment pattern. The checked-in configuration is a template. Put actual deployment values in an owner-only local .env outside the checkout.
 
 ## Architecture
 
@@ -31,7 +31,7 @@ The file route does not require an interactive GitHub sign-in. The scoped, short
 ## Deployment assumptions
 
 - A Linux gateway host running systemd user services, with a tailnet connection to each registered Space. For desktop tools, each Space needs an available desktop; see the example startup drop-in under `systemd/`.
-- A Funnel ingress, a Pomerium configuration for that ingress, and a GitHub OAuth application. Use your own hostnames, callback URL, allowlist, account paths, and credentials. Keep those deployment values out of a shared source tree.
+- A Funnel ingress, a GitHub OAuth application, and a local deployment settings file. Copy [.env.example](.env.example) to the user configuration directory shown below and fill in your own HTTPS origins, permitted GitHub account, registered Spaces, and authorized file root. Keep actual values, generated configuration, and credentials out of Git.
 - Protect signing material, OAuth credentials, Space registration tokens, and the persistent Pomerium data store. The state store contains sensitive authentication data; retaining it across normal restarts preserves sessions and registrations. Session lifetime is a deployment policy, not a recommended universal default.
 - The reference configuration uses a 16 MiB MCP request-body limit and a separate request-read timeout for larger transfers. Those settings are separate from the file service's upload and download limits.
 
@@ -57,7 +57,14 @@ OAuth callback: https://mcp.example.net:8443/oauth2/callback
 
 ## Operating the gateway
 
-Run these commands only after configuring your own deployment. Turning Funnel off interrupts public access.
+On the gateway host, copy the example to a private location before enabling services:
+
+```bash
+install -d -m 700 "$HOME/.config/cua-mcp-server"
+install -m 600 .env.example "$HOME/.config/cua-mcp-server/.env"
+```
+
+Edit the local .env and provision the OAuth client ID and secret files separately. The service renders the checked-in Pomerium template into a mode-0600 local configuration file. The file-transfer and gateway services read the same deployment settings. The deployment file is treated as data, not sourced as shell code. Turning Funnel off interrupts public access.
 
 ```bash
 scripts/install.sh           # Link and start the required systemd user services.

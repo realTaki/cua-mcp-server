@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 import unittest
 import zlib
+from unittest.mock import patch
 
 from fastmcp.server.middleware import MiddlewareContext
 from fastmcp.tools.base import ToolResult
@@ -70,7 +71,8 @@ class ScreenshotTests(unittest.TestCase):
             self.assertTrue(conflict.is_error)
             self.assertIs(await call("space_bash", {"space": "example-gateway"}), base)
 
-        asyncio.run(run())
+        with patch.object(gateway, "SCREENSHOT_SPACES", ("example-gateway", "example-worker")):
+            asyncio.run(run())
         self.assertEqual(forwarded, [
             {"sandbox": "example-worker"}, {"sandbox": "example-gateway"}, {"space": "example-gateway"},
         ])

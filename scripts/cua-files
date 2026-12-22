@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+R=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")/.." && pwd)
+exec /usr/bin/python3 -I "$R/scripts/deploy.py" run /usr/bin/python3 -I "$R/files/cua_files.py" "$@"

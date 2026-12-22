@@ -26,6 +26,7 @@ class FileTests(unittest.TestCase):
         self.root.mkdir()
         st = base / "state"
         config = patch.multiple(f, WORKSPACE=str(self.root), STATE=str(st),
+                                LOCAL_SPACE="example-gateway", SPACES=frozenset({"example-gateway", "example-worker"}),
                                 TOKENS=str(st / "tokens"), STAGE=str(st / "staging"),
                                 log=lambda _msg: None)
         self.addCleanup(config.stop)
