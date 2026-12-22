@@ -66,13 +66,13 @@ operator prerequisites for a separate device-enabled issuer, including the optio
 
 ### Google Labs Co-Scientist Workbench (CSW)
 
-Workbench is separate from Gemini Apps. The integration tested here uses a
-Python MCP client in a Workbench project, not a native Workbench connector.
-The initial `Test1` profile covers diagnostics. A separate, opt-in project
-profile serves only one pinned project under a different credential, route,
-and backend instance. Neither profile exposes the regular gateway's general
-shell, desktop, or file tools.
-For the regular OAuth gateway's shell, file and desktop tools, see the [Workbench full-gateway workflow](docs/workbench-general-cua.md), which requires a credential authorized for that resource.
+For ordinary Workbench jobs, point the project CLI at **`/mcp`**, the same
+gateway and tool catalog used by an authorized OAuth client. It supports
+shell, file, and desktop operations on the authorized Spaces. The integration
+uses Workbench’s managed HTTPS proxy and a project CLI, not a native Workbench
+connector. See the [full-gateway workflow](docs/workbench-general-cua.md).
+The optional legacy Test1 and pinned Lean profiles below serve different,
+narrower purposes; neither is required to use the ordinary gateway.
 
 **Get a bearer token in your browser.** Open `/workbench-key/` on your gateway,
 choose **Sign in**, and complete the existing Pomerium identity-provider flow.
@@ -84,7 +84,8 @@ tokens. A static Workbench slot does not refresh automatically. The normal
 OAuth policy still decides which account may use the resource. For operator
 setup and privacy details see [the browser key page](docs/workbench-key-page.md).
 
-1. In Workbench, open **Settings → Credentials → Add credential → Custom**.
+1. In Workbench, open **Settings → Credentials**. Update the intended existing
+   host slot, or choose **Add credential → Custom** if there is none.
    Enter the endpoint's exact host as **Domain** (for example,
    `mcp.example.invalid`, without a scheme or path), choose
    **Authorization: Bearer**, and enter only the credential value. Credential
@@ -105,15 +106,12 @@ setup and privacy details see [the browser key page](docs/workbench-key-page.md)
    CLI invokes only a specifically allowed name; read its schema before
    passing input.
 
-For a persistent Workbench vault slot, operators can explicitly enable the
-[scoped owner credential](docs/workbench-owner-credential.md): a fresh key with fixed
-resource and tool grants, revocable on every request, with a 14-day default
-and 30-day maximum. The original 15-minute profile remains the default. These grants authorize
-the credential holder, not a particular Workbench project. Enter a fresh key
-once per issuance or rotation in Workbench’s masked Credentials field; on macOS
-use the [owner-operated handoff](docs/workbench-macos-handoff.md).
-The [two workflow recipes](docs/workbench-workflows.md) cover the repository
-report and the separately authorized Lean project.
+**Existing scoped deployments only:** The [scoped owner credential](docs/workbench-owner-credential.md)
+and [macOS handoff](docs/workbench-macos-handoff.md) are for deliberately limited
+diagnostic or research profiles, not for normal gateway sign-in. The scoped
+owner key has a 14-day default and 30-day maximum; the separate legacy grant
+defaults to 15 minutes. The [scoped workflow recipes](docs/workbench-workflows.md)
+remain available for the fixed repository report and pinned Lean verifier.
 
 #### Test1 diagnostics
 
@@ -295,9 +293,48 @@ systemctl --user restart cua-mcp-proxy
 
 If the daemon is already available locally, Claude can connect over stdio without the public ingress: `claude mcp add cua -- cua daemon mcp`.
 
+### Retire the legacy Test1 compatibility route
+
+Retire **only** `/workbench-readonly/mcp` and its dedicated
+`cua-mcp-diagnostics.service` after the authorized Workbench projects have
+migrated. A browser sign-in, a key copied to the clipboard, a green health
+check, and a local catalog are not full Workbench acceptance.
+
+1. **Prove the replacement from Workbench.** Using the intended saved host
+   credential at `/mcp`, verify both authorized Spaces. Record the real
+   requested outcome on each, including a reversible file operation and the
+   applicable desktop operation. Mark repository comparisons as live or
+   cached. Record project, result and time; omit keys and screen contents.
+   Confirm which saved workflows still point at the old URL and migrate or
+   retire those consumers explicitly. Do not silently repoint a narrow
+   workflow to a more powerful credential.
+2. **Protect what remains.** The pinned Lean route `/workbench-ten/mcp`, its
+   private ingress and project worker serve project-source, artifact and
+   candidate-verification operations. They use the same Python server module
+   but a different unit and scope. Keep them until that project separately
+   accepts an equivalent replacement. Keep the OAuth `/mcp` route, browser
+   key page, `/f/` file service, gateway, native proxy and identity provider.
+3. **Make one reversible ingress change.** Record the live private route
+   configuration checksum and dedicated unit's active/enabled state. Preserve
+   a mode-0600 rollback copy. Remove just the exact old Test1 route from the
+   live route list. Do not regenerate the full private file from the public
+   example: it does not include deployment-specific project routes. Verify
+   that a request to the retired path cannot reach *any* MCP backend, including
+   through a catch-all. If it can, use an explicit exact-path deny or tombstone.
+   Test `/mcp`, discovery, the key page, and the separate project path before
+   stopping the dedicated unit. After ingress withdrawal is verified, stop
+   and disable only `cua-mcp-diagnostics.service` if it has no other consumer.
+4. **Rollback or finish.** On regression, restore just the previous Test1
+   rule and unit state, preserving concurrent unrelated changes. Re-run the
+   old and new path checks. Restoring a route cannot reconstruct a Workbench
+   vault value that has been overwritten: agree on the client rollback path
+   before replacement. Once accepted, revoke the superseded credential through
+   its original administrative mechanism. Never restore an expired or revoked
+   credential as part of route rollback.
+
 ### Optional diagnostic server for Workbench
 
-The Workbench backend is separate from the standard OAuth gateway and is off by default. It exposes argument-free `ping` and, when configured, argument-free `repo_status` on a dedicated HTTPS route. Checks are limited to fixed registered Spaces and operator-selected repositories. It exposes no general tool router, command input, file operations, or desktop control.
+The **optional Test1 diagnostics backend** is separate from the standard OAuth gateway and is off by default. It exposes argument-free `ping` and, when configured, argument-free `repo_status` on a dedicated HTTPS route. Checks are limited to fixed registered Spaces and operator-selected repositories. It exposes no general tool router, command input, file operations, or desktop control.
 
 Run [`diagnostics/server.py`](diagnostics/server.py) from this checkout with a dedicated loopback port and two private files outside Git: a mode-`0600` copy of [the topology example](diagnostics/topology.example.json) passed as `--topology`, and a mode-`0400` or `0600` credential-state file passed as `--credential-state`. The topology sets the deployment's exact route, local native MCP URL, and Space-to-alias map. The optional `repositories` map enables `repo_status` for one exact absolute checkout path per selected Space. Its labels are the only repository names returned. If a repository is intentionally public, `public_github` may specify its `owner/repo` slug for a credential-free `main` lookup. The backend never accepts repository paths from Workbench and returns no file names. The credential state contains only the provisioned token's SHA-256 digest and its `issued_at` and `expires_at` Unix timestamps, not the token itself. The relay enforces a maximum initial lifetime of 15 minutes. Put the bearer value only in the intended client's secure credential store. For the fixed two-repository Test1 route only, the owner may explicitly authorize a renewal of its previously enrolled, still-retained, unrevoked credential. Preserve the original issuance and expiry fields, add an operator-controlled `renewal` object (`profile: "test1"`, `authorized_at`, `expires_at`), and limit the renewal to 30 days. Set `CUA_DIAGNOSTICS_TEST1_RENEWAL=1` in that instance's private EnvironmentFile and keep the file in a private persistent directory. Do not renew revoked or unknown credentials. There is no client-accessible refresh operation, automatic renewal, or renewal on the project/Ten route. Removing the active verifier immediately revokes access.
 
