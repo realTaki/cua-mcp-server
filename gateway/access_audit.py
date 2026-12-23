@@ -26,8 +26,26 @@ _ERRORS = ("invalid_redirect_uri", "invalid_client_metadata",
            "invalid_software_statement", "unapproved_software_statement")
 
 
-def note_registration(client, *, registered=False):
-    """Classify the already parsed callback(s); never retain their identifiers."""
+_GOOGLE_HOST_CLASSES = {
+    "oauth-redirect.googleusercontent.com": "google",
+    "oauth-redirect-sandbox.googleusercontent.com": "google_sandbox",
+    "oauth-redirect-test.googleusercontent.com": "google_test",
+}
+
+
+def _callback_class(uri):
+    host_class = _GOOGLE_HOST_CLASSES.get(uri.host)
+    if uri.scheme == "https" and host_class:
+        path = uri.path or ""
+        kind = "r" if path.startswith("/r/") else "a" if path.startswith("/a/") else "other"
+        return f"{host_class}_{kind}"
+    if uri.host in {"localhost", "127.0.0.1", "[::1]"}:
+        return "loopback"
+    return "other_https" if uri.scheme == "https" else "other"
+
+
+def note_registration(client, *, registered=False, rejection=None):
+    """Record only bounded classes; never copy client IDs, URIs or descriptions."""
     event = _event.get()
     if event is None or event["route"] != "register":
         return
@@ -36,21 +54,31 @@ def note_registration(client, *, registered=False):
             "public_no_secret" if client.token_endpoint_auth_method == "none"
             and client.client_secret is None else "other")
         return
-    uris = client.redirect_uris
-    if not uris:
-        kind = "missing"
-    elif len(uris) != 1:
-        kind = "multiple"
-    else:
-        uri = uris[0]
-        if uri.scheme == "https" and uri.host == "oauth-redirect.googleusercontent.com":
-            path = uri.path or ""
-            kind = "google_r" if path.startswith("/r/") else "google_a" if path.startswith("/a/") else "google_other"
-        elif uri.host in {"localhost", "127.0.0.1", "[::1]"}:
-            kind = "loopback"
-        else:
-            kind = "other_https" if uri.scheme == "https" else "other"
-    event["callback_class"] = kind
+    uris = client.redirect_uris or []
+    if rejection is not None:
+        if rejection.error != "invalid_redirect_uri":
+            return
+        # Identify the actual failing URI selected by the provider, rather
+        # than assuming the first callback failed or logging the upstream text.
+        desc = rejection.error_description or ""
+        for uri in uris:
+            if desc == "Register a concrete callback URI." and any(c in str(uri) for c in "*?[]#"):
+                kind = "non_concrete"
+            elif desc == f"Redirect URI '{uri}' is not allowed.":
+                kind = "outside_allowlist"
+            elif desc.startswith(f"Redirect URI '{uri}' is not allowed for application_type "):
+                kind = "application_type"
+            else:
+                continue
+            event["rejected_callback_class"] = _callback_class(uri)
+            event["redirect_reason"] = kind
+            return
+        event["redirect_reason"] = "missing" if not uris else "unclassified"
+        return
+    classes = sorted({_callback_class(u) for u in uris})
+    event["callback_count"] = len(uris)
+    event["callback_classes"] = classes
+    event["callback_class"] = "missing" if not uris else "multiple" if len(uris) > 1 else classes[0]
 
 
 class AccessAudit:

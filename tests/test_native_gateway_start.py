@@ -33,7 +33,8 @@ class NativeStart(unittest.TestCase):
                 with socket.socket() as s: self.assertNotEqual(s.connect_ex(("127.0.0.1",port)),0)
             config={"github_client_id":"fixture", "github_owner_id":"123",
                     "client_redirect_uris":["https://"+HOST+"/workbench-key/callback",
-                                             "https://oauth-redirect.googleusercontent.com/r/*"],"cimd_hosts":["claude.ai"]}
+                                             "https://oauth-redirect.googleusercontent.com/r/*",
+                                             "https://oauth-redirect.googleusercontent.com/a/*"],"cimd_hosts":["claude.ai"]}
             (cfg/"native-oauth.json").write_text(json.dumps(config))
             (cfg/"github-client-secret").write_text("only-a-local-test-no-account")
             for f in cfg.iterdir(): f.chmod(0o600)
@@ -100,6 +101,10 @@ class NativeStart(unittest.TestCase):
                 code,reply=reg(redirect_uris=["https://example.invalid/"+marker])
                 self.assertEqual((code,json.loads(reply)["error"]),(400,"invalid_redirect_uri"))
                 self.assertIn(marker,json.loads(reply)["error_description"])
+                mixed = [f"https://oauth-redirect{env}.googleusercontent.com/{path}/{marker}"
+                         for env in ("","-sandbox","-test") for path in ("r","a")]
+                code,reply=reg(redirect_uris=mixed)
+                self.assertEqual((code,json.loads(reply)["error"]),(400,"invalid_redirect_uri"))
                 self.assertEqual(req("/mcp?access_token="+marker,b"{}",
                                      {"Authorization":"Bearer "+marker})[0],401)
             finally:
@@ -117,7 +122,8 @@ class NativeStart(unittest.TestCase):
                 self.assertRegex(row["id"],r"^[0-9a-f]{32}$")
                 self.assertGreaterEqual(row["elapsed_ms"],0)
                 self.assertLessEqual(set(row),{"event","id","method","route","status","elapsed_ms",
-                                               "callback_class","dcr_error","registration_profile"})
+                                               "callback_class","callback_count","callback_classes","rejected_callback_class",
+                                               "redirect_reason","dcr_error","registration_profile"})
             events={(r["route"],r["status"]) for r in rows}
             self.assertLessEqual({("issuer_metadata",200),("resource_metadata",200),
                                   ("nested_issuer_probe",404),("other",404),("mcp",401),("mcp",413)}, events)
@@ -126,4 +132,12 @@ class NativeStart(unittest.TestCase):
             self.assertEqual(dcr,[(201,"google_r","public_no_secret"),
                                   (400,"other_https","invalid_redirect_uri"),
                                   (400,"not_observed","invalid_client_metadata"),
-                                  (400,"other_https","invalid_redirect_uri")])
+                                  (400,"other_https","invalid_redirect_uri"),
+                                  (400,"multiple","invalid_redirect_uri")])
+            multi=next(r for r in rows if r.get("callback_count")==6)
+            self.assertEqual(multi["callback_classes"], sorted(["google_r","google_a","google_sandbox_r",
+                             "google_sandbox_a","google_test_r","google_test_a"]))
+            self.assertEqual((multi["rejected_callback_class"],multi["redirect_reason"]),
+                             ("google_sandbox_r","outside_allowlist"))
+            self.assertEqual({r["redirect_reason"] for r in rows if r.get("callback_class")=="other_https"},
+                             {"non_concrete","outside_allowlist"})

@@ -75,9 +75,14 @@ class OwnerGitHubProvider(GitHubProvider):
     async def register_client(self, client_info):
         if self._registration_observer is not None:
             self._registration_observer(client_info)
-        if not client_info.redirect_uris or not all(_concrete(uri) for uri in client_info.redirect_uris):
-            raise RegistrationError("invalid_redirect_uri", "Register a concrete callback URI.")
-        await super().register_client(client_info)
+        try:
+            if not client_info.redirect_uris or not all(_concrete(uri) for uri in client_info.redirect_uris):
+                raise RegistrationError("invalid_redirect_uri", "Register a concrete callback URI.")
+            await super().register_client(client_info)
+        except RegistrationError as error:
+            if self._registration_observer is not None:
+                self._registration_observer(client_info, rejection=error)
+            raise
         if self._registration_observer is not None:
             self._registration_observer(client_info, registered=True)
 

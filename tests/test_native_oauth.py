@@ -161,3 +161,23 @@ class NativeOAuth(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status_code,200)
         self.assertEqual((await self.initialize(access)).status_code,401)
         self.assertEqual((await self.initialize(other)).status_code,200)
+
+class RegistrationMatrix(unittest.IsolatedAsyncioTestCase):
+    async def test_six_google_callback_classes_and_one_mixed_registration(self):
+        from key_value.aio.stores.memory import MemoryStore
+
+        provider=Provider(owner_id="42",cimd_hosts=[],client_id="fixture",
+            client_secret="synthetic-unconnected-provider",base_url=ORIGIN,
+            allowed_client_redirect_uris=[GOOGLE+"/r/*",GOOGLE+"/a/*"],client_storage=MemoryStore())
+        app=FastMCP("fixture",auth=provider).http_app(path="/mcp",stateless_http=True)
+        async with app.router.lifespan_context(app), httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),base_url=ORIGIN) as client:
+            callbacks=[f"https://oauth-redirect{env}.googleusercontent.com/{path}/fixture"
+                       for env in ("","-sandbox","-test") for path in ("r","a")]
+            for uris,status in [*[([u],201 if i < 2 else 400) for i,u in enumerate(callbacks)],
+                                (callbacks[:2],201),(callbacks,400)]:
+                with self.subTest(callbacks=uris):
+                    response=await client.post("/register",json={"application_type":"web",
+                        "token_endpoint_auth_method":"none","redirect_uris":uris})
+                    self.assertEqual(response.status_code,status)
+                    if status==400: self.assertEqual(response.json()["error"],"invalid_redirect_uri")
