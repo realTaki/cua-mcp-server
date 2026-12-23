@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Check a cua gateway: tools/list against Gemini's schema subset, plus a few real calls.
-Usage: check.py [URL]   (default http://127.0.0.1:18601/mcp)"""
+Usage: check.py <authorized MCP URL>"""
 import asyncio, json, os, sys
 from fastmcp import Client
 
-URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:18601/mcp"
+if len(sys.argv) != 2:
+    raise SystemExit("Usage: check.py <authorized MCP URL>")
+URL = sys.argv[1]
 OK_KEYS = {"type", "format", "description", "nullable", "enum", "properties", "required", "items",
            "minItems", "maxItems", "minimum", "maximum", "minLength", "maxLength", "pattern", "title",
            "propertyOrdering"}

@@ -93,7 +93,7 @@ class Client:
         if not math.isfinite(timeout) or not 0 < timeout <= 30:
             raise MCPError("Timeout must be greater than 0 and at most 30 seconds.")
         self.timeout = timeout
-        # Retain the supported managed egress path that actually worked in Test1.
+        # Use the managed HTTPS egress that injects the Workbench credential.
         # No custom proxy, bearer authenticator, token file, or disabled TLS.
         self.opener = opener if opener is not None else urllib.request.build_opener(
             urllib.request.ProxyHandler(),

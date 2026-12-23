@@ -8,7 +8,7 @@ Layer 2: every other cua tool, folded behind two tools from FastMCP's BM25 searc
 `find_more_tools(query)` and `call_more_tool(name, arguments_json)`.
 
 Backend: the existing mcp-proxy (`cua daemon mcp` over HTTP on 127.0.0.1:18600). This serves
-stateless streamable HTTP on 127.0.0.1:18601/mcp; Pomerium's /mcp route points here.
+stateless Streamable HTTP. Publish only the native OAuth-protected listener.
 """
 import base64, binascii, copy, json, os, shlex, struct, subprocess, sys
 from dataclasses import replace

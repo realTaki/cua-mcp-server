@@ -1,7 +1,10 @@
 *.env
 /.env
-/pomerium.generated.yaml
+/*.generated.yaml
 *secret*
 !scripts/
 *.token
 .cua/
+
+__pycache__/
+*.py[cod]

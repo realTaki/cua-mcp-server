@@ -1,10 +1,10 @@
 # Use the full CUA gateway from a Workbench project
 
-Choose the resource by the job. For a two-checkout status report, use the existing [Test1 workflow](workbench-workflows.md). For the pinned Lean project use its own workflow. When a task actually needs a shell, a file or a desktop, the operator must authorize the **regular CUA gateway** for the intended user and Spaces. The regular gateway and the two project profiles are different resources.
+Use the regular, OAuth-protected /mcp resource for the intended account and registered Spaces.
 
 ## Connect and discover
 
-Use the deployment's exact HTTPS endpoint and origin. The normal gateway uses OAuth. A bearer credential can be used only if this exact resource server is configured to accept it for the intended operations; neither the word “Bearer” nor a successful Test1 request establishes that. The Workbench project CLI transports MCP; it does not mint tokens or perform interactive OAuth. In CSW, its HTTPS proxy must present the appropriate credential. Vault matching is by host, not project or URL path. Keep separate grants on distinct approved hosts if using both simultaneously. Never paste a token into a workflow or command.
+Save the bearer token from the native key page in Workbench Credentials. The managed HTTPS proxy injects it at the configured host. The CLI performs MCP calls without reading the token. Keep credentials out of commands, workflows and prompts.
 
 Use the project copy of [workbench_mcp.py](../scripts/workbench_mcp.py). Set the two nonsecret variables to the approved URL and its origin. With a shell that supports POSIX functions:
 
@@ -37,8 +37,7 @@ local tracking refs from a fresh remote comparison. For a file or desktop
 job, do the requested change and report the resulting path or visible state.
 Use directly listed tools first. Discover a folded tool only if needed.
 Keep file-transfer links, private screen contents, and credentials out of the
-report. If the catalog only offers the diagnostic or Lean profile, report
-which catalog was actually available rather than claiming a full-gateway run.
+report. Report the actual outcome from the target Space.
 ```
 
 A saved workflow documents the procedure. The acceptance result is an actual requested operation completed on the named Space, with its returned state or artifact. A catalog, handshake, or permission error is not that result.

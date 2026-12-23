@@ -92,7 +92,6 @@ class Page(unittest.TestCase):
         self.cfg=Path(self.temp.name)/'.config/cua-mcp-server/workbench-key-native-public-client.json';self.cfg.parent.mkdir(parents=True)
         self.patch=patch.object(Path,'home',return_value=Path(self.temp.name));self.patch.start();self.addCleanup(self.patch.stop)
         self.po=patch.object(files,'PUBLIC_ORIGIN',BASE);self.po.start();self.addCleanup(self.po.stop)
-        native=patch.object(files,'NATIVE_KEY_PAGE',True);native.start();self.addCleanup(native.stop)
         self.server=http.server.ThreadingHTTPServer(('127.0.0.1',0),files.H)
         self.t=threading.Thread(target=self.server.serve_forever,daemon=True);self.t.start()
     def tearDown(self):self.server.shutdown();self.server.server_close();self.t.join(1)
@@ -118,18 +117,7 @@ class Page(unittest.TestCase):
             self.cfg.write_text(json.dumps(invalid));self.assertEqual(self.req('GET','/workbench-key/client.json')[0],503)
         self.cfg.write_text(json.dumps(PUBLIC));os.chmod(self.cfg,0o644);self.assertEqual(self.req('GET','/workbench-key/client.json')[0],503)
 
-    def test_process_selected_assets_do_not_change_default_page(self):
-        legacy = self.cfg.with_name("workbench-key-public-client.json")
-        self.cfg.write_text(json.dumps(PUBLIC));os.chmod(self.cfg,0o600)
-        old = {k:PUBLIC[k] for k in ["client_id","resource","redirect_uri"]}
-        legacy.write_text(json.dumps(old));os.chmod(legacy,0o600)
-        native_asset = (ROOT/"web/workbench-key-native/app.js").read_bytes()
-        legacy_asset = (ROOT/"web/workbench-key/app.js").read_bytes()
-        self.assertNotEqual(native_asset,legacy_asset)
-        self.assertEqual(self.req('GET','/workbench-key/app.js')[2],native_asset)
-        with patch.object(files,"NATIVE_KEY_PAGE",False):
-            self.assertEqual(self.req('GET','/workbench-key/app.js')[2],legacy_asset)
-            self.assertEqual(json.loads(self.req('GET','/workbench-key/client.json')[2]),old)
-            self.assertEqual(self.req('GET','/workbench-key/callback?code=SYNTHETIC')[0],200)
-        self.assertEqual(self.req('GET','/workbench-key/app.js')[2],native_asset)
+    def test_default_native_assets(self):
+        self.assertEqual(self.req('GET','/workbench-key/app.js')[2],(ROOT/'web/workbench-key-native/app.js').read_bytes())
+
 if __name__=='__main__':unittest.main()

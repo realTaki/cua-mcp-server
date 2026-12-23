@@ -25,7 +25,6 @@ STATE = os.path.expanduser("~/.local/state/cua-mcp-server/files")
 TOKENS = os.path.join(STATE, "tokens")
 STAGE = os.path.join(STATE, "staging")
 PUBLIC_ORIGIN = os.environ.get("CUA_PUBLIC_ORIGIN", "")
-NATIVE_KEY_PAGE = os.environ.get("CUA_WORKBENCH_KEY_NATIVE") == "1"
 BASE_URL = PUBLIC_ORIGIN + "/f/"
 LOCAL_SPACE = os.environ.get("CUA_LOCAL_SPACE", "")
 SPACES = frozenset(filter(None, os.environ.get("CUA_SPACE_NAMES", "").split(",")))
@@ -388,7 +387,7 @@ class H(http.server.BaseHTTPRequestHandler):
             self.reply(405, "method not allowed")
             return True
         root = Path(__file__).resolve().parents[1] / "web" / "workbench-key"
-        script = (root.with_name("workbench-key-native") if NATIVE_KEY_PAGE else root) / "app.js"
+        script = root.with_name("workbench-key-native") / "app.js"
         try:
             if route in ("/workbench-key/", "/workbench-key/callback"):
                 src = script.read_bytes()
@@ -399,8 +398,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 body = (script if route.endswith(".js") else root / "app.css").read_bytes()
                 mime = "application/javascript" if route.endswith(".js") else "text/css"
             elif route == "/workbench-key/client.json":
-                name = ("workbench-key-native-public-client.json" if NATIVE_KEY_PAGE
-                        else "workbench-key-public-client.json")
+                name = "workbench-key-native-public-client.json"
                 config = Path.home() / ".config/cua-mcp-server" / name
                 fd = os.open(config, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 with os.fdopen(fd, "rb") as f:
@@ -412,8 +410,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 expected = {"client_id", "redirect_uri", "resource"}
                 endpoints = {"authorization_endpoint": "/authorize", "token_endpoint": "/token",
                              "registration_endpoint": "/register"}
-                if NATIVE_KEY_PAGE:
-                    expected.update({"issuer", "scope", *endpoints})
+                expected.update({"issuer", "scope", *endpoints})
                 if (not isinstance(c, dict) or set(c) != expected
                         or not isinstance(c["client_id"], str)
                         or not re.fullmatch(r"[A-Za-z0-9._~:-]{1,8192}", c["client_id"])
@@ -421,7 +418,7 @@ class H(http.server.BaseHTTPRequestHandler):
                         or c["redirect_uri"] != PUBLIC_ORIGIN + "/workbench-key/callback"
                         or c["resource"] != PUBLIC_ORIGIN + "/mcp"):
                     raise ValueError("invalid public client configuration")
-                if NATIVE_KEY_PAGE and (c["issuer"] not in (PUBLIC_ORIGIN, PUBLIC_ORIGIN + "/") or c["scope"] != "read:user"
+                if (c["issuer"] not in (PUBLIC_ORIGIN, PUBLIC_ORIGIN + "/") or c["scope"] != "read:user"
                         or any(c[field] != PUBLIC_ORIGIN + path for field, path in endpoints.items())):
                     raise ValueError("invalid native public client issuer")
                 body, mime = json.dumps(c).encode(), "application/json"

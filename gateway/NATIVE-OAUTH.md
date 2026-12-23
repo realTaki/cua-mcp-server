@@ -6,6 +6,21 @@ The native listener protects the **same** stateless `/mcp` and the same CUA cata
 
 Use the separately installed `native-gateway-venv` with `gateway/requirements.txt` (FastMCP 4.2.11). Leave the existing gateway and edge intact until real clients pass the [cutover checklist](../docs/native-ingress-cutover.md). The native unit binds loopback 18602 and starts with `--native-oauth`; missing configuration stops startup. A source update does not install the unit or switch traffic.
 
+For a new single gateway, install CUA, mcp-proxy, Tailscale and the registered Spaces first. The user units expect `~/.local/bin/cua`, `~/.local/bin/mcp-proxy` and the gateway's dedicated Tailscale node. Use the permanent checkout, not a temporary clone. For Linux ARM64 with CPython 3.14:
+
+```bash
+base="$HOME/.local/share/cua-mcp-server"
+install -d -m 700 "$base"
+# On a new installation, link once. If the link exists, verify its destination.
+test -e "$base/repo" || ln -s "$PWD" "$base/repo"
+test "$(readlink -f "$base/repo")" = "$PWD" || exit 1
+uv venv --allow-existing --python 3.14 "$base/native-gateway-venv"
+uv pip install --python "$base/native-gateway-venv/bin/python" --require-hashes \
+    -r gateway/requirements-native-linux-arm64-cp314.lock
+```
+
+After provisioning the settings below, link the canonical units with `systemctl --user link "$PWD/systemd/<unit>.service"` and enable the native gateway, daemon, proxy, file service and dedicated tailscaled. The public Funnel route is a separate activation step; verify the protected listener before publishing it.
+
 Use the existing private GitHub OAuth App secret file and resource origin. Create a local `~/.config/cua-mcp-server/native-oauth.json` (0600 inside a 0700 directory) with the public GitHub OAuth App ID, immutable GitHub **user** ID, exact approved client redirects and exact CIMD hosts. Example only:
 
 ```json

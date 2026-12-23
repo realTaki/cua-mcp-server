@@ -11,7 +11,7 @@ import urllib.request
 from scripts import workbench_mcp as cli
 
 
-URL = "https://mcp.example.invalid/workbench-readonly/mcp"
+URL = "https://mcp.example.invalid/mcp"
 ORIGIN = "https://mcp.example.invalid"
 
 

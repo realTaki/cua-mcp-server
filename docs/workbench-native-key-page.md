@@ -1,7 +1,6 @@
 # Get a native FastMCP bearer token in a browser
 
-The existing Key page remains the default until the operator completes
-the native issuer cutover. This guide does not apply to the legacy issuer.
+This is the key page for the native FastMCP issuer on HTTPS 443.
 
 Visit the **/workbench-key/** path on the gateway's HTTPS origin and choose
 **Sign in**. Authenticate with the gateway's existing identity provider. The
@@ -57,10 +56,4 @@ Other MCP clients can use the native issuer's advertised registration modes.
 The key page uses one operator-provisioned dynamic registration, not a new
 registration for each sign-in.
 
-For cutover, set `CUA_WORKBENCH_KEY_NATIVE=1` only in the file service's
-private environment and restart that service in the coordinated window,
-with the native public issuer ready on this same origin and the native
-registration present. Old page assets and the old registration are
-unchanged. Removing the flag and restarting restores the old page when the
-legacy issuer is active. Never enable a native Key page against the old
-issuer or rely on an old Key with the new issuer.
+The native registration is the only binding the key page reads. Protect the issuer state and keep private deployment backups.

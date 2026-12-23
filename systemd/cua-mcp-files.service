@@ -1,5 +1,5 @@
 [Unit]
-Description=cua-mcp-server: one-time upload/download links (127.0.0.1:18700, behind Pomerium at /f/)
+Description=cua-mcp-server: one-time upload/download links (127.0.0.1:18700, via Funnel /f/ and /workbench-key/)
 Wants=cua-mcp-daemon.service
 After=cua-mcp-daemon.service
 
