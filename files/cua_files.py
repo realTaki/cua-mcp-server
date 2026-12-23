@@ -387,7 +387,7 @@ class H(http.server.BaseHTTPRequestHandler):
             self.reply(405, "method not allowed")
             return True
         root = Path(__file__).resolve().parents[1] / "web" / "workbench-key"
-        script = root.with_name("workbench-key-native") / "app.js"
+        script = root / "app.js"
         try:
             if route in ("/workbench-key/", "/workbench-key/callback"):
                 src = script.read_bytes()

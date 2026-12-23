@@ -4,7 +4,7 @@ CUA MCP Server gives authorized clients such as Claude and the Gemini app access
 
 This repository contains a FastMCP gateway, a file-transfer service, and operator configuration for one deployment pattern. The checked-in configuration is a template. Put actual deployment values in an owner-only local .env outside the checkout.
 
-Claude, the Gemini app and [Google Labs Co-Scientist Workbench (CSW)](https://labs.google/science/) use the same protected `/mcp` resource. Interactive clients sign in through GitHub. Workbench's managed HTTPS proxy presents a bearer token from the [browser key page](docs/workbench-native-key-page.md); the CLI can use the same CUA tools for reading, writing and desktop control.
+Claude, the Gemini app and [Google Labs Co-Scientist Workbench (CSW)](https://labs.google/science/) use the same protected `/mcp` resource. Interactive clients sign in through GitHub. Workbench's managed HTTPS proxy presents a bearer token from the [browser key page](docs/workbench-key-page.md); the CLI can use the same CUA tools for reading, writing and desktop control.
 
 ## Architecture
 
@@ -70,7 +70,7 @@ credential's masked **Value**. The page shows the issuer's actual expiration
 in UTC. It issues no keys of its own and does not store access or refresh
 tokens. A static Workbench slot does not refresh automatically. The normal
 OAuth policy still decides which account may use the resource. For operator
-setup and privacy details see [the browser key page](docs/workbench-native-key-page.md).
+setup and privacy details see [the browser key page](docs/workbench-key-page.md). The HTML, CSS, and JavaScript for that page all live in [`web/workbench-key/`](web/workbench-key/).
 
 1. In Workbench, open **Settings → Credentials**. Update the intended existing
    host slot, or choose **Add credential → Custom** if there is none.

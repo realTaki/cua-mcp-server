@@ -38,7 +38,7 @@ bodies and referrers out of ingress logs. Once the native issuer is ready,
 run once as the service owner through the normal deployment workflow:
 
 ```sh
-python3 scripts/register_workbench_native_key.py --origin https://mcp.example.invalid
+python3 scripts/register_workbench_key.py --origin https://mcp.example.invalid
 ```
 
 Use the real gateway HTTPS origin in place of the example. The operator tool
@@ -46,7 +46,7 @@ checks the resource, same-origin issuer metadata, native registration and exact
 callback. It registers a public client (`token_endpoint_auth_method=none`)
 with the existing GitHub authentication scope `read:user` and saves only
 the public client ID, issuer, endpoint URLs, scope, resource, and redirect
-URI to `~/.config/cua-mcp-server/workbench-key-native-public-client.json`. It
+URI to `~/.config/cua-mcp-server/workbench-key-native-public-client.json`. This existing local filename is retained so upgrades reuse the same registered client. The setup tool
 revalidates that owner-only record on subsequent calls without creating another
 client. Retain the previous issuer's registration file separately for rollback;
 do not copy its client ID into this file. If the issuer or any of its endpoints

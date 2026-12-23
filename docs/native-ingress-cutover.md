@@ -5,7 +5,7 @@ The public service has one origin and one OAuth-protected MCP resource. On the g
 | HTTPS path | Local recipient | Verification |
 |---|---|---|
 | `/mcp`, OAuth discovery, registration, authorize, token, revoke, GitHub callback | Native FastMCP listener | Metadata names the public issuer, unauthorized MCP POST gets a Bearer challenge, authorized clients can operate on the intended Space. |
-| `/workbench-key/` | File service, preserving path | The [key page](workbench-native-key-page.md) checks its registered public client and the general MCP catalog before enabling Copy. |
+| `/workbench-key/` | File service, preserving path | The [key page](workbench-key-page.md) checks its registered public client and the general MCP catalog before enabling Copy. |
 | `/f/` | File service, preserving path | The authorized operator's transfer uses the correct method and bytes once; a second use fails. |
 
 ## Configure Funnel

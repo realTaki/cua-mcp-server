@@ -5,7 +5,7 @@ from http.client import HTTPConnection
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
-import register_workbench_native_key as reg
+import register_workbench_key as reg
 spec=importlib.util.spec_from_file_location('keyweb_files',ROOT/'files/cua_files.py')
 files=importlib.util.module_from_spec(spec);spec.loader.exec_module(files)
 BASE="https://mcp.example.invalid"
@@ -118,6 +118,6 @@ class Page(unittest.TestCase):
         self.cfg.write_text(json.dumps(PUBLIC));os.chmod(self.cfg,0o644);self.assertEqual(self.req('GET','/workbench-key/client.json')[0],503)
 
     def test_default_native_assets(self):
-        self.assertEqual(self.req('GET','/workbench-key/app.js')[2],(ROOT/'web/workbench-key-native/app.js').read_bytes())
+        self.assertEqual(self.req('GET','/workbench-key/app.js')[2],(ROOT/'web/workbench-key/app.js').read_bytes())
 
 if __name__=='__main__':unittest.main()

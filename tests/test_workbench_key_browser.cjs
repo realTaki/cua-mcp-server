@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test'), assert=require('node:assert/strict'),vm=require('node:vm'), fs=require('node:fs');
 const {webcrypto}=require('node:crypto');
-const source=fs.readFileSync(require('node:path').resolve(__dirname,'../web/workbench-key-native/app.js'),'utf8');
+const source=fs.readFileSync(require('node:path').resolve(__dirname,'../web/workbench-key/app.js'),'utf8');
 const O='https://mcp.example.invalid', ISS=O+'/', CB=O+'/workbench-key/callback', KEY='cua.oauth.pkce.native.v1', token='synthetic.only.credential';
 const E = {authorization_endpoint:O+'/authorize', token_endpoint:O+'/token', registration_endpoint:O+'/register'};
 const MD = {issuer:ISS,...E,response_types_supported:['code'],grant_types_supported:['authorization_code'],
