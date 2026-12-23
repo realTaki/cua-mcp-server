@@ -33,7 +33,7 @@ Use the same HTTPS MCP URL for every client. Discover the native issuer, resourc
 | --- | --- |
 | **Claude** | Add the MCP URL as a [custom connector](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp). Use its published client identity (CIMD) where the issuer permits it, or dynamic client registration (DCR). After sign-in, ask it to list the configured Spaces. |
 | **Gemini Apps** | In the web app, add a custom connected app with the MCP URL. [Google's developer guide](https://developers.google.com/connected-apps/mcp/oauth) calls for a registration endpoint and S256 PKCE. The native issuer registers public DCR clients without secrets. A connector that requires a confidential client and secret needs a compatible registration method. |
-| **Google Labs CSW** | Keep the existing saved credential slot, managed HTTPS proxy and project CLI. Run the actual project workflow using that credential, for example a two-repository status report. The CLI is not a native Workbench connector; see [setup below](#google-labs-co-scientist-workbench-csw). |
+| **Google Labs CSW** | Create a Bearer credential for the gateway host, or update the existing slot. Use the project CLI through the managed HTTPS proxy to run the saved workflow. The CLI is not a native Workbench connector; see [setup below](#google-labs-co-scientist-workbench-csw). |
 | **Other MCP clients** | Use Streamable HTTP with the same resource URL. Dynamic public clients use the authorization-code flow with S256. CIMD with `private_key_jwt` is distinct from shared client-secret authentication. |
 
 **Compare tool catalogs after a gateway update:** securely capture the authorized

@@ -12,10 +12,11 @@ The [deployment guide](deployment.md) covers operator setup, including the brows
 
 ## Add the CLI and select a Space
 
-Add [workbench_mcp.py](../scripts/workbench_mcp.py) to the project Files area, or use the project checkout directly. Set the two nonsecret variables to the approved URL and its origin. With a shell that supports POSIX functions:
+Add [workbench_mcp.py](../scripts/workbench_mcp.py) to the project Files area, or use the project checkout directly. Set the two nonsecret variables to the approved URL and its origin. If the CLI was uploaded to project Files, run from the project root. When using a full checkout, set `CLIENT_PATH=./scripts/workbench_mcp.py` instead. With a shell that supports POSIX functions:
 
 ```sh
-cua() { python3 scripts/workbench_mcp.py --endpoint "$MCP_ENDPOINT" --allowed-origin "$MCP_ORIGIN" "$@"; }
+CLIENT_PATH=${CLIENT_PATH:-./workbench_mcp.py}
+cua() { python3 "$CLIENT_PATH" --endpoint "$MCP_ENDPOINT" --allowed-origin "$MCP_ORIGIN" "$@"; }
 cua list
 cua call list_spaces --allow-tool list_spaces --arguments '{}'
 ```
