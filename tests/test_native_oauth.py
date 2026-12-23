@@ -181,3 +181,34 @@ class RegistrationMatrix(unittest.IsolatedAsyncioTestCase):
                         "token_endpoint_auth_method":"none","redirect_uris":uris})
                     self.assertEqual(response.status_code,status)
                     if status==400: self.assertEqual(response.json()["error"],"invalid_redirect_uri")
+
+    async def test_opt_in_all_documented_environments_preserves_per_client_callbacks(self):
+        from key_value.aio.stores.memory import MemoryStore
+        from mcp.shared.auth import InvalidRedirectUriError
+        from pydantic import AnyUrl
+
+        patterns=sorted(native["GEMINI_CALLBACK_PATTERNS"])
+        self.assertEqual(len(patterns),6)
+        provider=Provider(owner_id="42",cimd_hosts=[],client_id="fixture",
+            client_secret="synthetic-unconnected-provider",base_url=ORIGIN,client_storage=MemoryStore(),
+            allowed_client_redirect_uris=native["_redirect_policy"](patterns))
+        app=FastMCP("fixture",auth=provider).http_app(path="/mcp",stateless_http=True)
+        async with app.router.lifespan_context(app), httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app),base_url=ORIGIN) as client:
+            concrete=[p[:-1]+"fixture-client" for p in patterns]
+            def metadata(uris):
+                return {"application_type":"web","redirect_uris":uris,"token_endpoint_auth_method":"none"}
+            r=await client.post("/register",json=metadata(concrete))
+            self.assertEqual(r.status_code,201)
+            self.assertIsNone(r.json().get("client_secret"))
+            record=await provider.get_client(r.json()["client_id"])
+            for uri in concrete:
+                self.assertEqual(str(record.validate_redirect_uri(AnyUrl(uri))),uri)
+                with self.assertRaises(InvalidRedirectUriError):
+                    record.validate_redirect_uri(AnyUrl(uri+"-different-client"))
+            for bad in [patterns[0],"https://oauth-redirect-test.googleusercontent.com/x/fixture",
+                        "https://oauth-redirect-staging.googleusercontent.com/r/fixture"]:
+                rejected=await client.post("/register",json=metadata([*concrete,bad]))
+                self.assertEqual((rejected.status_code,rejected.json().get("error")),(400,"invalid_redirect_uri"))
+            for bad in ["https://*.googleusercontent.com/r/*","https://oauth-redirect-test.googleusercontent.com/*"]:
+                with self.assertRaises(ValueError): native["_redirect_policy"]([bad])

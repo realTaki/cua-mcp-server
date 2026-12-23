@@ -27,7 +27,20 @@ Save your GitHub OAuth App client secret at `~/.config/cua-mcp-server/github-cli
 {"github_client_id":"EXAMPLE","github_owner_id":"123456","client_redirect_uris":["https://mcp.example.net/workbench-key/callback","https://claude.ai/api/mcp/auth_callback"],"cimd_hosts":["claude.ai"]}
 ```
 
-For Gemini, the two optional production entries in Google's [Connected Apps authorization code guide](https://developers.google.com/connected-apps/mcp/oauth#authorization_code_flow_simplified_version) are `https://oauth-redirect.googleusercontent.com/r/*` and `https://oauth-redirect.googleusercontent.com/a/*`. Only these two operator patterns are supported. DCR must supply concrete redirects; each registration can subsequently use only its own registered callback, not another project on the same Google origin. Test and sandbox hosts are not enabled by these rules.
+For Gemini Connected Apps, add these six entries to the same `client_redirect_uris` array. Google's [OAuth guide](https://developers.google.com/connected-apps/mcp/oauth#authorization_code_flow_simplified_version) lists all six: a single registration can include production, sandbox and test callbacks together. Leaving out an environment rejects the entire registration.
+
+```json
+[
+  "https://oauth-redirect.googleusercontent.com/r/*",
+  "https://oauth-redirect.googleusercontent.com/a/*",
+  "https://oauth-redirect-sandbox.googleusercontent.com/r/*",
+  "https://oauth-redirect-sandbox.googleusercontent.com/a/*",
+  "https://oauth-redirect-test.googleusercontent.com/r/*",
+  "https://oauth-redirect-test.googleusercontent.com/a/*"
+]
+```
+
+These are the only supported operator wildcard patterns and are off unless configured. Each client must still register concrete URIs and can use only its own registered callbacks; GitHub owner verification and PKCE are unchanged.
 
 Add the verified callback for each other intended client; a fabricated callback will not work. The registered GitHub **upstream** callback is `https://<public-resource-host>/oauth2/callback`. The unit supplies a private 0700 `FASTMCP_HOME` and a 0077 umask. FastMCP persists encrypted client registrations/grants there and derives its keys from the private app secret. Keep the state directory and signing material on restart; changing the secret or deleting that state requires a new authorization.
 

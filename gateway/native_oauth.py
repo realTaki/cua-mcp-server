@@ -13,12 +13,12 @@ from mcp.server.auth.provider import RegistrationError, TokenError
 from mcp.server.auth.settings import RevocationOptions
 
 
-# The only variable production callbacks documented by Google Connected Apps.
-# These two operator patterns are registration policy, never a client's redirects.
-GEMINI_PRODUCTION_CALLBACKS = frozenset({
-    "https://oauth-redirect.googleusercontent.com/r/*",
-    "https://oauth-redirect.googleusercontent.com/a/*",
-})
+# Exact host/path patterns from Google's Connected Apps OAuth guide. These are
+# opt-in operator policy. A client registers concrete URIs, never the patterns.
+GEMINI_CALLBACK_PATTERNS = frozenset(
+    f"https://oauth-redirect{env}.googleusercontent.com/{path}/*"
+    for env in ("", "-sandbox", "-test") for path in ("r", "a")
+)
 
 
 def _private(path):
@@ -121,10 +121,10 @@ def _redirect_policy(redirects):
     if not isinstance(redirects, list) or not redirects or len(redirects) > 32:
         raise ValueError("Configure operator-approved client redirects")
     for uri in redirects:
-        if isinstance(uri, str) and uri in GEMINI_PRODUCTION_CALLBACKS:
+        if isinstance(uri, str) and uri in GEMINI_CALLBACK_PATTERNS:
             continue
         if not isinstance(uri, str) or not _concrete(uri) or any(ord(ch) <= 32 for ch in uri):
-            raise ValueError("Expected a literal HTTPS callback or an approved Gemini production prefix")
+            raise ValueError("Expected a literal HTTPS callback or an documented Gemini callback prefix")
         dest = urlsplit(uri)
         if (not dest.hostname or dest.username or dest.password or
                 not (dest.scheme == "https" or dest.scheme == "http" and dest.hostname in {"127.0.0.1","localhost"})):
