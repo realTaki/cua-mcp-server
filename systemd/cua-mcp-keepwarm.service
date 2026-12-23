@@ -1,6 +1,0 @@
-[Unit]
-Description=cua-mcp-server: keep the Funnel ingress path warm
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/python3 -I %h/.local/share/cua-mcp-server/repo/scripts/deploy.py run %h/.local/share/cua-mcp-server/repo/scripts/keepwarm.sh

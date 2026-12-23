@@ -36,6 +36,10 @@ class NativeStart(unittest.TestCase):
             (cfg/"native-oauth.json").write_text(json.dumps(config))
             (cfg/"github-client-secret").write_text("only-a-local-test-no-account")
             for f in cfg.iterdir(): f.chmod(0o600)
+            invalid = subprocess.run(cmd,env={**env, "CUA_GATEWAY_AUTH_MODE":"external-proxy"},
+                                     capture_output=True,timeout=15)
+            self.assertNotEqual(invalid.returncode,0)
+            with socket.socket() as s: self.assertNotEqual(s.connect_ex(("127.0.0.1",port)),0)
             opener=build_opener(ProxyHandler({}))
             def req(path,body=None,extra=None):
                 q=Request(f"http://127.0.0.1:{port}"+path, data=body,headers={"Host":HOST,**(extra or {})})
@@ -43,7 +47,7 @@ class NativeStart(unittest.TestCase):
                     with opener.open(q,timeout=2) as r:return r.status,r.read()
                 except HTTPError as e:
                     with e:return e.code,e.read()
-            proc=subprocess.Popen(cmd+["--native-oauth"],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
+            proc=subprocess.Popen(cmd,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
             try:
                 deadline=time.monotonic()+15
                 while True:
@@ -54,7 +58,18 @@ class NativeStart(unittest.TestCase):
                         if time.monotonic()>=deadline:raise
                         time.sleep(.1)
                 self.assertEqual(code,200)
-                self.assertEqual(json.loads(data)["authorization_endpoint"],"https://"+HOST+"/authorize")
+                issuer=json.loads(data)
+                for key,route in (("authorization_endpoint","/authorize"),("token_endpoint","/token"),
+                                  ("revocation_endpoint","/revoke"),("registration_endpoint","/register")):
+                    self.assertEqual(issuer[key],"https://"+HOST+route)
+                self.assertIn("S256",issuer["code_challenge_methods_supported"])
+                self.assertIn("none",issuer["token_endpoint_auth_methods_supported"])
+                self.assertTrue(issuer["client_id_metadata_document_supported"])
+                code,body=req("/.well-known/oauth-protected-resource/mcp")
+                self.assertEqual(code,200)
+                resource=json.loads(body)
+                self.assertEqual(resource["resource"],"https://"+HOST+"/mcp")
+                self.assertEqual(resource["authorization_servers"],[issuer["issuer"]])
                 self.assertEqual(req("/mcp",b"{}")[0],401)
                 self.assertEqual(req("/mcp",b"{}",{"Content-Length":str(16*1024**2+1)})[0],413)
             finally:

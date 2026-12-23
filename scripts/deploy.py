@@ -7,15 +7,15 @@ import stat
 import sys
 from urllib.parse import urlsplit
 
-ROOT = Path(__file__).resolve().parents[1]
 CFG = Path.home() / ".config/cua-mcp-server"
 REQUIRED = {
     "CUA_PUBLIC_ORIGIN",
     "CUA_SPACE_NAMES", "CUA_LOCAL_SPACE", "CUA_TRANSFER_ROOT",
 }
-OPTIONAL = {"CUA_TMP_ALIAS_HOST", "CUA_TMP_ALIAS_TARGET", "CUA_AUTH_ORIGIN", "CUA_GITHUB_USER"}
+OPTIONAL = {"CUA_TMP_ALIAS_HOST", "CUA_TMP_ALIAS_TARGET", "CUA_SPACE_URL_OPENER", "CUA_CLI_PATH"}
+# Older private .env files may still contain these unused entries; do not export them.
+IGNORED = {"CUA_AUTH_ORIGIN", "CUA_GITHUB_USER"}
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
-USER = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 HOST = re.compile(r"(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]{0,62}")
 
 
@@ -35,7 +35,7 @@ def origin(value):
     url = urlsplit(value)
     if (url.scheme != "https" or not url.hostname or not HOST.fullmatch(url.hostname)
             or url.path or url.query or url.fragment or url.username or url.password
-            or url.netloc != (url.hostname if url.port is None else f"{url.hostname}:{url.port}")):
+            or value != f"https://{url.hostname}"):
         raise ValueError("deployment URL must be an HTTPS origin")
     return value
 
@@ -52,6 +52,8 @@ def settings(path):
             continue
         k, sep, v = line.partition("=")
         v = v.strip()
+        if sep and k in IGNORED:
+            continue
         if (not sep or k not in REQUIRED | OPTIONAL or k in values
                 or any(ord(c) < 32 or ord(c) == 127 for c in v)):
             raise ValueError(f"invalid deployment setting on line {lineno}")
@@ -59,10 +61,9 @@ def settings(path):
     if REQUIRED - {k for k, v in values.items() if v}:
         raise ValueError("missing required deployment settings")
     origin(values["CUA_PUBLIC_ORIGIN"])
-    if values.get("CUA_AUTH_ORIGIN"):
-        origin(values["CUA_AUTH_ORIGIN"])
-    if values.get("CUA_GITHUB_USER") and not USER.fullmatch(values["CUA_GITHUB_USER"]):
-        raise ValueError("invalid GitHub allowlist name")
+    for setting in ("CUA_SPACE_URL_OPENER", "CUA_CLI_PATH"):
+        if values.get(setting) and not canonical_path(values[setting]):
+            raise ValueError(f"{setting} must be an absolute executable path")
     spaces = values["CUA_SPACE_NAMES"].split(",")
     if len(spaces) != len(set(spaces)) or any(not NAME.fullmatch(x) for x in spaces) or values["CUA_LOCAL_SPACE"] not in spaces:
         raise ValueError("invalid registered Spaces or local Space")

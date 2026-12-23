@@ -51,7 +51,7 @@ for(const [label,args] of Object.entries({
  missingIssuer:{issuer:null}, duplicateIssuer:{duplicateIss:true},
  foreignToken:{as:{token_endpoint:'https://other.example.invalid/token'}},
  differentToken:{as:{token_endpoint:O+'/different-token'}},
- differentRegistration:{as:{registration_endpoint:O+'/.pomerium/mcp/register'}},
+ differentRegistration:{as:{registration_endpoint:O+'/different-issuer/register'}},
  wrongResource:{prm:{resource:O+'/not-mcp'}}, multipleIssuers:{prm:{authorization_servers:[ISS,'https://other.example.invalid']}},
  notPublic:{as:{token_endpoint_auth_methods_supported:['client_secret_basic']}},
  wrongScope:{as:{scopes_supported:['other:scope']}}, staleScope:{conf:{scope:'other:scope'}},

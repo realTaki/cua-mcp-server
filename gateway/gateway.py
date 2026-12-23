@@ -11,7 +11,10 @@ Backend: the existing mcp-proxy (`cua daemon mcp` over HTTP on 127.0.0.1:18600).
 stateless Streamable HTTP. Publish only the native OAuth-protected listener.
 """
 import base64, binascii, copy, json, os, shlex, struct, subprocess, sys
+from urllib.parse import urlsplit
 from dataclasses import replace
+from pathlib import Path
+from runpy import run_path
 from typing import Annotated, Any
 
 from fastmcp import FastMCP, Context
@@ -24,7 +27,7 @@ from fastmcp.tools.base import ToolResult
 from mcp.types import ImageContent, TextContent
 
 BACKEND = os.environ.get("CUA_GATEWAY_BACKEND", "http://127.0.0.1:18600/mcp")
-CUA_FILES = os.path.expanduser("~/bin/cua-files")
+CUA_FILES = str(Path(__file__).resolve().parents[1] / "scripts" / "cua-files")
 SCREENSHOT = "computer_screenshot"
 SCREENSHOT_SPACES = tuple(filter(None, os.environ.get("CUA_SPACE_NAMES", "").split(",")))
 
@@ -37,8 +40,7 @@ LAYER1 = [
     "computer_get_screen_size", "computer_window_list", "computer_window_focus", "computer_launch",
     "computer_get_accessibility_tree", "computer_accessibility_act",
     "computer_clipboard_get", "computer_clipboard_set",
-    # browser: the shared Chromium on the Space's desktop (sandbox_open_browser needs a root-owned
-    # non-snap Chromium, which these arm64 Ubuntu machines do not have; it stays in layer 2)
+    # Browser: the desktop URL handler on a configured Space; sandbox tools stay in layer 2.
     "open_url",
 ]
 
@@ -197,36 +199,6 @@ class TwoLayers(BM25SearchTransform):
         return Tool.from_function(fn=call_more_tool, name=self._call_tool_name)
 
 
-def _configured_auth():
-    mode = "native-github" if __name__ == "__main__" and sys.argv[1:] == ["--native-oauth"] else os.environ.get("CUA_GATEWAY_AUTH_MODE", "external-proxy")
-    if __name__ == "__main__" and sys.argv[1:] not in ([], ["--native-oauth"]):
-        raise ValueError("Unknown gateway invocation")
-    if mode == "external-proxy" and os.environ.get("CUA_GATEWAY_PORT", "18601") != "18601":
-        raise ValueError("The external-proxy listener is restricted to its existing port")
-    if mode == "native-github" and os.environ.get("CUA_GATEWAY_PORT", "18602") == "18601":
-        raise ValueError("Native OAuth needs a separate loopback port")
-    if mode == "external-proxy":  # Existing loopback gateway protected by the edge
-        return None
-    if mode != "native-github":
-        raise ValueError("Unknown CUA_GATEWAY_AUTH_MODE")
-    # The deployed interpreter uses -I, so do not depend on cwd/PYTHONPATH.
-    from pathlib import Path
-    from runpy import run_path
-    return run_path(str(Path(__file__).resolve().with_name("native_oauth.py")))["create_native_auth"]()
-
-
-mcp = FastMCP(
-    "cua",
-    auth=_configured_auth(),
-    instructions=(
-        "Everyday tools are listed "
-        "directly; find_more_tools/call_more_tool reach the rest. To move a file between your own computer "
-        "and a Space without it passing through the model, call file_link and curl the returned URL."),
-)
-mcp.add_provider(ProxyProvider(lambda: ProxyClient(BACKEND, forward_incoming_headers=False), cache_ttl=300))
-
-
-@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False})
 def file_link(
     op: Annotated[str, "upload or download"],
     space: Annotated[str, "A configured Space name"],
@@ -267,40 +239,68 @@ def file_link(
     return r.stdout
 
 
-@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True})
 async def open_url(
     space: Annotated[str, "A configured Space name"],
     url: Annotated[str, "http:// or https:// address to open"],
     ctx: Context = None,  # type: ignore[assignment]
 ) -> str:
-    """Open a web page in the Space's shared Chromium on its desktop, as a new tab (one browser per machine).
+    """Ask the selected Space's desktop URL handler to open an HTTP(S) address."""
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or any(ord(c) < 32 or ord(c) == 127 for c in url):
+        raise ValueError("Use an absolute HTTP or HTTPS address")
+    opener = os.environ.get("CUA_SPACE_URL_OPENER")
+    if opener and not os.path.isabs(opener):
+        raise ValueError("The Space URL opener must be an absolute executable path")
+    marker = "CUA_URL_DISPATCH_OK"
+    target = shlex.quote(url)
+    invoke = (f"{shlex.quote(opener)} {target}" if opener else
+              f"if command -v gio >/dev/null; then gio open {target}; else xdg-open {target}; fi")
+    cmd = f"{{ {invoke}; }} >/dev/null 2>&1 && printf '%s\\n' {marker}"
+    result = await ctx.fastmcp.call_tool("space_bash", {"space": space, "command": cmd, "timeout": 15})
+    def succeeded(block):
+        text = getattr(block, "text", "").strip()
+        if text == marker or text.splitlines() == [marker, "[exit 0]"]:
+            return True
+        try:
+            data = json.loads(text)
+        except (TypeError, ValueError):
+            return False
+        return (isinstance(data, dict) and isinstance(data.get("stdout"), str) and data["stdout"].strip() == marker
+                and data.get("exit_code", data.get("exitCode", 0)) == 0)
+    if result.is_error or not any(succeeded(block) for block in result.content):
+        raise ValueError("The Space desktop did not confirm URL dispatch")
+    return "Desktop URL handler accepted the request."
 
-    Then use computer_screenshot / computer_click / computer_type on that window."""
-    if not url.startswith(("http://", "https://")) or any(c in url for c in "\n\r"):
-        raise ValueError("url must start with http:// or https://")
-    cmd = f"setsid -f /snap/bin/chromium {shlex.quote(url)} >/dev/null 2>&1; sleep 3; echo opened"
-    r = await ctx.fastmcp.call_tool("space_bash", {"space": space, "command": cmd, "timeout": 30})
-    return " ".join(getattr(c, "text", "") for c in r.content).strip()
 
 
-mcp.add_transform(TwoLayers(max_results=12, always_visible=LAYER1,
-                            search_tool_name="find_more_tools", call_tool_name="call_more_tool"))
-mcp.add_transform(GeminiSafeSchemas())
-mcp.add_middleware(ScreenshotCompatibility())
+def create_gateway():
+    # Isolated Python (-I) does not add the checkout to the import path.
+    if os.environ.get("CUA_GATEWAY_AUTH_MODE", "native-github") != "native-github":
+        raise ValueError("This server supports only native GitHub OAuth")
+    auth = run_path(str(Path(__file__).resolve().with_name("native_oauth.py")))["create_native_auth"]()
+    server = FastMCP("cua", auth=auth, instructions=(
+        "Everyday tools are listed directly; find_more_tools/call_more_tool reach the rest. "
+        "To move a file between your own computer and a Space without it passing through the model, "
+        "call file_link and curl the returned URL."))
+    server.add_provider(ProxyProvider(lambda: ProxyClient(BACKEND, forward_incoming_headers=False), cache_ttl=300))
+    server.tool(annotations={"readOnlyHint": False, "destructiveHint": False})(file_link)
+    server.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True})(open_url)
+    server.add_transform(TwoLayers(max_results=12, always_visible=LAYER1,
+                                  search_tool_name="find_more_tools", call_tool_name="call_more_tool"))
+    server.add_transform(GeminiSafeSchemas())
+    server.add_middleware(ScreenshotCompatibility())
+    return server
+
 
 if __name__ == "__main__":
-    runtime = {}
-    if mcp.auth:
-        from mcp.server.transport_security import RequestBodyLimitMiddleware
-        from starlette.middleware import Middleware as ASGIMiddleware
-        from urllib.parse import urlsplit
-        origin = os.environ["CUA_PUBLIC_ORIGIN"]
-        runtime = {"host_origin_protection": True, "allowed_hosts": [urlsplit(origin).netloc],
-                   "allowed_origins": [origin],
-                   "middleware": [ASGIMiddleware(RequestBodyLimitMiddleware, max_body_size=16 * 1024 * 1024)]}
-    mcp.run(transport="http", host="127.0.0.1", port=int(os.environ.get("CUA_GATEWAY_PORT", "18602" if mcp.auth else "18601")),
-            path="/mcp", show_banner=False,
-            # Stateless: no Mcp-Session-Id to lose. Gemini kept sending session IDs the server no longer
-            # knew (404), then retried without its token (401) and reported "session terminated".
-            # Nothing here needs server-to-client streams, and the backend client is per request anyway.
-            stateless_http=True, uvicorn_config={"access_log": False, "proxy_headers": False}, **runtime)
+    if sys.argv[1:] not in ([], ["--native-oauth"]):
+        raise SystemExit("Usage: gateway.py")
+    from mcp.server.transport_security import RequestBodyLimitMiddleware
+    from starlette.middleware import Middleware as ASGIMiddleware
+    mcp = create_gateway()
+    origin = os.environ["CUA_PUBLIC_ORIGIN"]
+    mcp.run(transport="http", host="127.0.0.1", port=int(os.environ.get("CUA_GATEWAY_PORT", "18602")),
+            path="/mcp", show_banner=False, stateless_http=True,
+            host_origin_protection=True, allowed_hosts=[urlsplit(origin).netloc],
+            allowed_origins=[origin], middleware=[ASGIMiddleware(RequestBodyLimitMiddleware, max_body_size=16 * 1024 * 1024)],
+            uvicorn_config={"access_log": False, "proxy_headers": False})

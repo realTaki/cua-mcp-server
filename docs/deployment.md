@@ -1,0 +1,79 @@
+# Deploy a CUA MCP gateway
+
+The gateway protects the stateless `/mcp` endpoint and its CUA tool catalog. OAuth clients and a Workbench HTTPS proxy both present an access token issued by this gateway; there is no separate static API key, verifier, or unrestricted GitHub personal-token login. Authorization is pinned to the operator's numeric GitHub user ID.
+
+## Operator setup
+
+The pinned gateway runtime uses FastMCP 4.2.11. Starting `gateway/gateway.py` requires native OAuth configuration and binds to loopback port 18602 by default. A missing or invalid configuration stops startup. Publish the HTTPS ingress only after the local listener challenges anonymous requests.
+
+For a new single gateway, install CUA, mcp-proxy, Tailscale and the registered Spaces first. The included Linux user-unit examples assume `~/.local/bin/cua`, `~/.local/bin/mcp-proxy` and a dedicated Tailscale node. If your binaries live elsewhere, adjust the relevant unit’s `ExecStart` and set `CUA_CLI_PATH` in the private deployment file for remote transfers. Use the permanent checkout, not a temporary clone. For Linux ARM64 with CPython 3.14:
+
+```bash
+base="$HOME/.local/share/cua-mcp-server"
+install -d -m 700 "$base"
+# On a new installation, link once. If the link exists, verify its destination.
+test -e "$base/repo" || ln -s "$PWD" "$base/repo"
+test "$(readlink -f "$base/repo")" = "$PWD" || exit 1
+uv venv --allow-existing --python 3.14 "$base/native-gateway-venv"
+uv pip install --python "$base/native-gateway-venv/bin/python" --require-hashes \
+    -r gateway/requirements-native-linux-arm64-cp314.lock
+```
+
+After provisioning the settings below, link the canonical units with `systemctl --user link "$PWD/systemd/<unit>.service"` and enable the native gateway, daemon, proxy, file service and dedicated tailscaled. The public Funnel route is a separate activation step; verify the protected listener before publishing it.
+
+Save your GitHub OAuth App client secret at `~/.config/cua-mcp-server/github-client-secret` (mode `0600` inside the owner-only `0700` directory). Use a private secret manager or file editor, not a shell argument or tracked file. Create a local `~/.config/cua-mcp-server/native-oauth.json` (0600 inside a 0700 directory) with the public GitHub OAuth App ID, immutable GitHub **user** ID, exact approved client redirects and exact CIMD hosts. Example only:
+
+```json
+{"github_client_id":"EXAMPLE","github_owner_id":"123456","client_redirect_uris":["https://mcp.example.net/workbench-key/callback","https://claude.ai/api/mcp/auth_callback"],"cimd_hosts":["claude.ai"]}
+```
+
+For Gemini, the two optional production entries in Google's [Connected Apps authorization code guide](https://developers.google.com/connected-apps/mcp/oauth#authorization_code_flow_simplified_version) are `https://oauth-redirect.googleusercontent.com/r/*` and `https://oauth-redirect.googleusercontent.com/a/*`. Only these two operator patterns are supported. DCR must supply concrete redirects; each registration can subsequently use only its own registered callback, not another project on the same Google origin. Test and sandbox hosts are not enabled by these rules.
+
+Add the verified callback for each other intended client; a fabricated callback will not work. The registered GitHub **upstream** callback is `https://<public-resource-host>/oauth2/callback`. The unit supplies a private 0700 `FASTMCP_HOME` and a 0077 umask. FastMCP persists encrypted client registrations/grants there and derives its keys from the private app secret. Keep the state directory and signing material on restart; changing the secret or deleting that state requires a new authorization.
+
+## Publish one HTTPS origin
+
+| HTTPS path | Local recipient | Verification |
+|---|---|---|
+| `/mcp`, OAuth discovery, registration, authorize, token, revoke, GitHub callback | Native FastMCP listener | Metadata names the public issuer, unauthorized MCP POST gets a Bearer challenge, authorized clients can operate on the intended Space. |
+| `/workbench-key/` | File service, preserving path | The [key page](workbench.md) checks its registered public client and the general MCP catalog before enabling Copy. |
+| `/f/` | File service, preserving path | The authorized operator's transfer uses the correct method and bytes once; a second use fails. |
+
+## Configure Funnel
+
+Inspect and save the dedicated node's current Funnel configuration in a private operator directory first. These example commands change the public origin; substitute your verified, authenticated loopback listener. Set the narrow mounts **before** switching the root. The target paths restore the prefix stripped by Funnel. Never point the public root at the raw stdio bridge or an unauthenticated gateway.
+
+```bash
+set -eu
+: "${NATIVE_PORT:?Set to the verified OAuth-enabled loopback port}"
+ts=(tailscale "--socket=${XDG_RUNTIME_DIR:?}/cua-tailscaled.sock")
+f443() { "${ts[@]}" funnel --bg --yes --https=443 "$@"; }
+f443 --set-path=/f/ http://127.0.0.1:18700/f/
+f443 --set-path=/workbench-key/ http://127.0.0.1:18700/workbench-key/
+f443 --set-path=/ "http://127.0.0.1:$NATIVE_PORT"
+"${ts[@]}" funnel status
+```
+
+## Verify the public service
+
+Read both public metadata documents and verify the issuer and callback against the registered GitHub App. Check that an anonymous MCP POST gets a Bearer challenge, then use an authorized client to list its catalog and perform a task on the intended Space. Verify the browser key page and a one-time file transfer. Keep authorization headers, callback queries, token values, and file-transfer tickets out of logs.
+
+Before changing a live deployment, save the current configuration privately. Restore only the intended mappings if rollback is necessary.
+
+## Register the browser key page
+
+Once HTTPS is available, run the following from the permanent checkout as the service owner, replacing the example host:
+
+```sh
+python3 scripts/register_workbench_key.py --origin https://mcp.example.invalid
+```
+
+This checks the protected resource, same-origin endpoints, and exact callback, then provisions a public OAuth client (PKCE S256, scope `read:user`, no client secret). It stores the public binding at `~/.config/cua-mcp-server/workbench-key-native-public-client.json` with owner-only permissions. Subsequent runs verify and reuse that registration. The page exchanges the code in the browser, never issues tokens itself, and discards any refresh token. [Workbench setup and workflow](workbench.md).
+
+## Client contract
+
+- Discover the protected resource via `/.well-known/oauth-protected-resource/mcp` and its authorization server via `/.well-known/oauth-authorization-server`. Native endpoints are `/authorize`, `/token`, `/register` and `/revoke`. Use the exact issuer in metadata and the original full resource URL for the S256 code exchange.
+- DCR issues public clients (`none`), not a client secret. CIMD supports `none` or `private_key_jwt` for allowed hosts. Register each client at the issuer reported by the protected resource.
+- FastMCP issues access tokens with a configured 30-day lifetime, capped by a shorter non-refreshable upstream token. Normal GitHub OAuth App tokens lack an upstream refresh token, so a downstream refresh token is not advertised as part of every token response. Reauthorize at expiry. When an upstream refresh token does exist, native rotation applies.
+- Use `POST /revoke` with the issuing public client ID and its token to remove that access token's native mapping. The same account's other grants and GitHub App authorization remain intact. GitHub upstream invalidation independently denies access.
+- The local tests exercise real DCR/token/resource/revocation handlers, a synthetic callback receipt and a mock GitHub API. They cover PKCE, immutable owner ID, authenticated MCP initialization, encrypted persistence after rebuilding the provider, and revocation. Run `python -m unittest discover -s tests -p test_native_oauth.py` in the pinned venv. For a live deployment, also confirm that the intended client signs in and performs its requested operation.

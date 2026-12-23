@@ -5,6 +5,9 @@ from pathlib import Path
 import struct
 import unittest
 import zlib
+import os
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from unittest.mock import patch
 
 from fastmcp.server.middleware import MiddlewareContext
@@ -50,6 +53,32 @@ class ScreenshotTests(unittest.TestCase):
         self.assertIn("returned no image", empty.content[0].text)
         failed = ToolResult(content=[TextContent(type="text", text="upstream failure")], is_error=True)
         self.assertIs(gateway.screenshot_result(failed), failed)
+
+    def test_file_tool_uses_executable_in_checkout(self):
+        helper=Path(gateway.CUA_FILES)
+        self.assertEqual(helper,Path(__file__).resolve().parents[1]/"scripts/cua-files")
+        self.assertTrue(helper.is_file())
+        self.assertTrue(helper.stat().st_mode & 0o111)
+
+    def test_url_dispatch_and_failure_are_distinguished(self):
+        async def check():
+            for payload,ok in (("CUA_URL_DISPATCH_OK",True),("CUA_URL_DISPATCH_OK\n[exit 0]",True),
+                               ("CUA_URL_DISPATCH_OK\n[exit 9]",False),("[exit 9]",False),
+                               ('{"stdout":"CUA_URL_DISPATCH_OK","exitCode":0}',True),
+                               ('{"stdout":"","exitCode":0}',False),
+                               ("opener failed",False)):
+                tool=AsyncMock(return_value=ToolResult(content=[TextContent(type="text",text=payload)]))
+                ctx=SimpleNamespace(fastmcp=SimpleNamespace(call_tool=tool))
+                with patch.dict(os.environ,{"CUA_SPACE_URL_OPENER":"/usr/bin/custom opener"}):
+                    if ok:
+                        self.assertIn("accepted",await gateway.open_url("worker","https://example.org/test",ctx))
+                    else:
+                        with self.assertRaisesRegex(ValueError,"did not confirm"):
+                            await gateway.open_url("worker","https://example.org/test",ctx)
+                sent=tool.await_args.args[1]["command"]
+                self.assertIn("'/usr/bin/custom opener'",sent)
+                self.assertIn("&&",sent)
+        asyncio.run(check())
 
     def test_alias_and_legacy_argument(self):
         module = gateway.ScreenshotCompatibility()

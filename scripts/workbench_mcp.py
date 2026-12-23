@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.1.0"
+VERSION = "1.0.0"
 PROTOCOL = "2025-06-18"
 LIMIT = 4 * 1024 * 1024
 MAX_PAGES = 10
@@ -216,7 +216,7 @@ class Client:
         raise MCPError("MCP tools/list exceeded its page limit.")
 
     def run(self, action, name=None, arguments=None, allowed=()):
-        if action not in ("list", "ping", "call"):
+        if action not in ("list", "call"):
             raise MCPError("Unsupported operation.")
         if action == "call" and (not name or name not in allowed or not isinstance(arguments, dict)):
             raise MCPError("A call requires an explicit --allow-tool match and a JSON object.")
@@ -227,11 +227,7 @@ class Client:
         if action == "list":
             report["tools"] = tools
             return report
-        if action == "ping":
-            if report["tool_names"] != ["ping"]:
-                raise MCPError("Fixed ping requires an endpoint that lists exactly one tool: ping.")
-            name, arguments = "ping", {}
-        elif name not in report["tool_names"]:
+        if name not in report["tool_names"]:
             raise MCPError("The requested tool is not listed by the authorized endpoint.")
         result = self._post("tools/call", {"name": name, "arguments": arguments})
         if result.get("isError") is True:
@@ -247,20 +243,19 @@ def main(argv=None):
     p.add_argument("--timeout", type=float, default=12.0)
     modes = p.add_subparsers(dest="action", required=True)
     modes.add_parser("list", help="Discover tools and schemas; never call a tool")
-    modes.add_parser("ping", help="One fixed ping only if it is the endpoint's sole tool")
     call = modes.add_parser("call", help="Call one explicitly allowed, discovered tool")
     call.add_argument("name")
     call.add_argument("--allow-tool", action="append", required=True)
     payload = call.add_mutually_exclusive_group()
     payload.add_argument("--arguments", default="{}")
-    payload.add_argument("--arguments-stdin", action="store_true", help="Read the JSON object from stdin (max 16384 bytes)")
+    payload.add_argument("--arguments-stdin", action="store_true", help="Read the JSON object from stdin (4 MiB limit including the RPC envelope)")
     a = p.parse_args(argv)
     try:
         args = None
         if a.action == "call":
-            raw = sys.stdin.buffer.read(16385) if a.arguments_stdin else a.arguments.encode("utf-8")
-            if len(raw)>16384:
-                raise MCPError("Tool arguments exceed 16384 bytes.")
+            raw = sys.stdin.buffer.read(LIMIT + 1) if a.arguments_stdin else a.arguments.encode("utf-8")
+            if len(raw) > LIMIT:
+                raise MCPError("Tool arguments exceed the 4 MiB client limit.")
             args = _decode(raw)
         client = Client(a.endpoint, a.allowed_origin, a.timeout)
         report = client.run(a.action, getattr(a, "name", None), args, getattr(a, "allow_tool", ()))

@@ -57,7 +57,7 @@ class Reg(unittest.TestCase):
     def test_wrong_discovery_rejected_before_registration(self):
         for metadata,protected in [
             (dict(AS,registration_endpoint="https://other.example.invalid/register"),PRM),
-            (dict(AS,registration_endpoint=BASE+"/.pomerium/mcp/register"),PRM),
+            (dict(AS,registration_endpoint=BASE+"/different-issuer/register"),PRM),
             (dict(AS,token_endpoint=BASE+"/other-token"),PRM),
             (dict(AS,code_challenge_methods_supported="plain,S256"),PRM),
             (dict(AS,token_endpoint_auth_methods_supported=["client_secret_basic"]),PRM),

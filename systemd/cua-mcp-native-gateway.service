@@ -1,5 +1,5 @@
 [Unit]
-Description=CUA native GitHub OAuth gateway (separate loopback listener)
+Description=CUA native GitHub OAuth gateway (loopback)
 After=cua-mcp-proxy.service
 Wants=cua-mcp-proxy.service
 
@@ -13,7 +13,7 @@ StateDirectory=cua-mcp-native-oauth
 StateDirectoryMode=0700
 UMask=0077
 NoNewPrivileges=yes
-ExecStart=/usr/bin/python3 -I %h/.local/share/cua-mcp-server/repo/scripts/deploy.py run %h/.local/share/cua-mcp-server/native-gateway-venv/bin/python -I %h/.local/share/cua-mcp-server/repo/gateway/gateway.py --native-oauth
+ExecStart=/usr/bin/python3 -I %h/.local/share/cua-mcp-server/repo/scripts/deploy.py run %h/.local/share/cua-mcp-server/native-gateway-venv/bin/python -I %h/.local/share/cua-mcp-server/repo/gateway/gateway.py
 Restart=on-failure
 RestartSec=5
 

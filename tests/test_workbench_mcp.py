@@ -74,12 +74,12 @@ class WorkbenchMCP(unittest.TestCase):
         transport = Transport(replies)
         return cli.Client(URL, ORIGIN, opener=transport), transport
 
-    def test_json_ping_and_session_only_sent_to_pinned_endpoint(self):
+    def test_json_call_and_session_only_sent_to_pinned_endpoint(self):
         client, pipe = self.client(boot(session="synthetic-session") + [
-            listed("ping"), response(rpc(3, {"content": [{"text": "synthetic-ok"}]})),
+            listed("list_spaces"), response(rpc(3, {"content": [{"text": "synthetic-ok"}]})),
         ])
-        report = client.run("ping")
-        self.assertEqual(report["tool_names"], ["ping"])
+        report = client.run("call","list_spaces",{},{"list_spaces"})
+        self.assertEqual(report["tool_names"], ["list_spaces"])
         self.assertEqual(list(report["http_status"].values()), [200, 202, 200, 200])
         self.assertEqual(report["result"]["content"][0]["text"], "synthetic-ok")
         self.assertNotIn("synthetic-session", json.dumps(report))
@@ -99,15 +99,15 @@ class WorkbenchMCP(unittest.TestCase):
                 self.assertNotIn("mcp-session-id", lower)
                 self.assertNotIn("mcp-protocol-version", lower)
         self.assertNotIn("id", pipe.calls[1][3])
-        self.assertEqual(pipe.calls[-1][3]["params"], {"name": "ping", "arguments": {}})
+        self.assertEqual(pipe.calls[-1][3]["params"], {"name": "list_spaces", "arguments": {}})
 
     def test_sse_skips_notifications_and_other_ids(self):
         sse = (b":heartbeat\n\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\n"
                b"data: {\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{}}\n\n"
                b"data: {\"jsonrpc\":\"2.0\",\"id\":2,\n"
-               b"data: \"result\":{\"tools\":[{\"name\":\"ping\"}]}}\n\n")
+               b"data: \"result\":{\"tools\":[{\"name\":\"list_spaces\"}]}}\n\n")
         client, pipe = self.client(boot() + [response(sse, media="text/event-stream")])
-        self.assertEqual(client.run("list")["tool_names"], ["ping"])
+        self.assertEqual(client.run("list")["tool_names"], ["list_spaces"])
         self.assertEqual(len(pipe.calls), 3)
 
     def test_discovery_cursors_and_explicit_tool_call(self):
@@ -129,11 +129,13 @@ class WorkbenchMCP(unittest.TestCase):
             client.run("call", "target", {}, {"target"})
         self.assertEqual(len(pipe.calls), 3)
 
-    def test_fixed_ping_refuses_any_extra_tools(self):
-        client, pipe = self.client(boot() + [listed("ping", "other")])
-        with self.assertRaisesRegex(cli.MCPError, "exactly one"):
-            client.run("ping")
-        self.assertEqual(len(pipe.calls), 3)
+    def test_large_tool_arguments_use_generic_call(self):
+        pipe = Transport(boot() + [listed("space_write"), response(rpc(3, {"content": []}))])
+        payload="x"*(32*1024)
+        with mock.patch("urllib.request.build_opener",return_value=pipe), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["--endpoint",URL,"--allowed-origin",ORIGIN,"call","space_write",
+                 "--allow-tool","space_write","--arguments",json.dumps({"content":payload})]),0)
+        self.assertEqual(pipe.calls[-1][3]["params"]["arguments"]["content"], payload)
 
     def test_401_stops_without_printing_any_header_or_body(self):
         client, pipe = self.client([401])
@@ -192,10 +194,10 @@ class WorkbenchMCP(unittest.TestCase):
 
     def test_tool_error_does_not_echo_result(self):
         client, _ = self.client(boot() + [
-            listed("ping"), response(rpc(3, {"isError": True, "content": ["sensitive test detail"]})),
+            listed("list_spaces"), response(rpc(3, {"isError": True, "content": ["sensitive test detail"]})),
         ])
         with self.assertRaisesRegex(cli.MCPError, "isError=true") as got:
-            client.run("ping")
+            client.run("call","list_spaces",{},{"list_spaces"})
         self.assertNotIn("sensitive test detail", str(got.exception))
 
     def test_cli_argv_json_output_and_one_explicit_action(self):
