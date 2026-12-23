@@ -43,13 +43,14 @@ def _dir(path):
 
 class OwnerGitHubProvider(GitHubProvider):
     """Let the upstream provider authenticate; authorize only the configured GitHub ID."""
-    def __init__(self, *, owner_id, cimd_hosts, **kwargs):
+    def __init__(self, *, owner_id, cimd_hosts, registration_observer=None, **kwargs):
         if not isinstance(owner_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", owner_id):
             raise ValueError("A numeric GitHub owner ID is required")
         if (not isinstance(cimd_hosts, list) or
                 any(not isinstance(h, str) or not re.fullmatch(r"[a-z0-9]+(?:[-.][a-z0-9]+)*", h) for h in cimd_hosts)):
             raise ValueError("Expected explicit CIMD hosts")
         self._cua_cimd_hosts = frozenset(cimd_hosts)
+        self._registration_observer = registration_observer
         self._owner_id = owner_id
         super().__init__(**kwargs)
         # GitHub has no RFC 7009 URL. Enable FastMCP's native downstream
@@ -72,9 +73,13 @@ class OwnerGitHubProvider(GitHubProvider):
         return result
 
     async def register_client(self, client_info):
+        if self._registration_observer is not None:
+            self._registration_observer(client_info)
         if not client_info.redirect_uris or not all(_concrete(uri) for uri in client_info.redirect_uris):
             raise RegistrationError("invalid_redirect_uri", "Register a concrete callback URI.")
         await super().register_client(client_info)
+        if self._registration_observer is not None:
+            self._registration_observer(client_info, registered=True)
 
     def _owner(self, token):
         return bool(token and token.subject == self._owner_id and
@@ -122,7 +127,7 @@ def _redirect_policy(redirects):
     return redirects
 
 
-def create_native_auth():
+def create_native_auth(*, registration_observer=None):
     cfgdir = Path.home() / ".config/cua-mcp-server"
     _dir(cfgdir)
     cfg = json.loads(_private(cfgdir / "native-oauth.json"))
@@ -142,6 +147,7 @@ def create_native_auth():
     if not secret:
         raise ValueError("Empty GitHub client secret")
     return OwnerGitHubProvider(
+        registration_observer=registration_observer,
         owner_id=cfg["github_owner_id"], cimd_hosts=cfg["cimd_hosts"], client_id=cfg["github_client_id"], client_secret=secret,
         base_url=public, issuer_url=public, resource_base_url=public,
         required_scopes=["read:user"], allowed_client_redirect_uris=redirects,

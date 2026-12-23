@@ -273,12 +273,24 @@ async def open_url(
 
 
 
+AUDIT = run_path(str(Path(__file__).resolve().with_name("access_audit.py")))
+
+
+class HTTPGateway(FastMCP):
+    def http_app(self, *args, **kwargs):
+        app = super().http_app(*args, **kwargs)
+        # Observe responses from host, size and OAuth guards too.
+        app.add_middleware(AUDIT["AccessAudit"])
+        return app
+
+
 def create_gateway():
     # Isolated Python (-I) does not add the checkout to the import path.
     if os.environ.get("CUA_GATEWAY_AUTH_MODE", "native-github") != "native-github":
         raise ValueError("This server supports only native GitHub OAuth")
-    auth = run_path(str(Path(__file__).resolve().with_name("native_oauth.py")))["create_native_auth"]()
-    server = FastMCP("cua", auth=auth, instructions=(
+    auth = run_path(str(Path(__file__).resolve().with_name("native_oauth.py")))["create_native_auth"](
+        registration_observer=AUDIT["note_registration"])
+    server = HTTPGateway("cua", auth=auth, instructions=(
         "Everyday tools are listed directly; find_more_tools/call_more_tool reach the rest. "
         "To move a file between your own computer and a Space without it passing through the model, "
         "call file_link and curl the returned URL."))

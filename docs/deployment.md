@@ -58,6 +58,8 @@ f443 --set-path=/ "http://127.0.0.1:$NATIVE_PORT"
 
 Read both public metadata documents and verify the issuer and callback against the registered GitHub App. Check that an anonymous MCP POST gets a Bearer challenge, then use an authorized client to list its catalog and perform a task on the intended Space. Verify the browser key page and a one-time file transfer. Keep authorization headers, callback queries, token values, and file-transfer tickets out of logs.
 
+For connection failures, inspect the existing systemd journal: `journalctl --user -u cua-mcp-native-gateway.service --since "10 minutes ago" -o cat`. Native HTTP events (`cua.http`) record the logical route, method, status, elapsed milliseconds and a locally generated ID (also in `X-CUA-Request-ID`). Registration adds a callback **category**, its public-client result, or a fixed OAuth error code. `not_observed` means registration metadata did not reach the provider; it does not mean the client sent no callback. No event in a given interval means no matching request was observed by this process, not proof of a client-side failure. Raw Uvicorn access logs stay off; query strings, identities, headers, tokens, callback identifiers and error descriptions are not written by this audit.
+
 Before changing a live deployment, save the current configuration privately. Restore only the intended mappings if rollback is necessary.
 
 ## Register the browser key page
