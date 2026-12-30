@@ -21,10 +21,10 @@ uv pip install --python "$base/native-gateway-venv/bin/python" --require-hashes 
 
 After provisioning the settings below, link the canonical units with `systemctl --user link "$PWD/systemd/<unit>.service"` and enable the native gateway, daemon, proxy, file service and dedicated tailscaled. The public Funnel route is a separate activation step; verify the protected listener before publishing it.
 
-Save your GitHub OAuth App client secret at `~/.config/cua-mcp-server/github-client-secret` (mode `0600` inside the owner-only `0700` directory). Use a private secret manager or file editor, not a shell argument or tracked file. Create a local `~/.config/cua-mcp-server/native-oauth.json` (0600 inside a 0700 directory) with the public GitHub OAuth App ID, immutable GitHub **user** ID, exact approved client redirects and exact CIMD hosts. Example only:
+Save your GitHub OAuth App client secret at `~/.config/cua-mcp-server/github-client-secret` (mode `0600` inside the owner-only `0700` directory). Use a private secret manager or file editor, not a shell argument or tracked file. Create a local `~/.config/cua-mcp-server/native-oauth.json` (0600 inside a 0700 directory) with the public GitHub OAuth App ID, immutable GitHub **user** ID, exact approved client redirects and exact CIMD hosts. The optional `registration_limits` object shown below controls admission of new dynamic client registrations; omitting it uses the shown defaults. Example only:
 
 ```json
-{"github_client_id":"EXAMPLE","github_owner_id":"123456","client_redirect_uris":["https://mcp.example.net/workbench-key/callback","https://claude.ai/api/mcp/auth_callback"],"cimd_hosts":["claude.ai"]}
+{"github_client_id":"EXAMPLE","github_owner_id":"123456","client_redirect_uris":["https://mcp.example.net/workbench-key/callback","https://claude.ai/api/mcp/auth_callback"],"cimd_hosts":["claude.ai"],"registration_limits":{"max_clients":512,"max_metadata_bytes":4194304,"max_registrations_per_window":20,"window_seconds":60}}
 ```
 
 For Gemini Connected Apps, add these six entries to the same `client_redirect_uris` array. Google's [OAuth guide](https://developers.google.com/connected-apps/mcp/oauth#authorization_code_flow_simplified_version) lists all six: a single registration can include production, sandbox and test callbacks together. Leaving out an environment rejects the entire registration.
@@ -43,6 +43,10 @@ For Gemini Connected Apps, add these six entries to the same `client_redirect_ur
 These are the only supported operator wildcard patterns and are off unless configured. Each client must still register concrete URIs and can use only its own registered callbacks; GitHub owner verification and PKCE are unchanged.
 
 Add the verified callback for each other intended client; a fabricated callback will not work. The registered GitHub **upstream** callback is `https://<public-resource-host>/oauth2/callback`. The unit supplies a private 0700 `FASTMCP_HOME` and a 0077 umask. FastMCP persists encrypted client registrations/grants there and derives its keys from the private app secret. Keep the state directory and signing material on restart; changing the secret or deleting that state requires a new authorization.
+
+The gateway keeps registration counters in the owner-only `FASTMCP_HOME/registration-limits.sqlite3`. A single transaction reserves count and serialized metadata bytes before FastMCP persists each new client, and the fixed-window rate counter survives concurrent requests and restarts. The configurable ranges are 1–4096 clients, 16 KiB–16 MiB aggregate metadata, 1–1000 registrations per window, and 1–3600 seconds per window. These counters apply only to new DCR records admitted after this version is deployed: existing client IDs, grants, access tokens and refresh flows are neither counted nor removed, and continue through `get_client` normally. Failed FastMCP validation releases count and byte reservations but still consumes the rate attempt; an interrupted in-flight registration can conservatively retain a reservation.
+
+When a limit is reached, existing clients remain usable and `/register` returns `invalid_client_metadata` before creating another client. Wait for the configured rate window or increase the relevant bounded value in the private configuration and restart the gateway. Increasing a limit does not require clients to register or authorize again. Before adjusting a cumulative limit after repeated interrupted registrations, stop the gateway, retain a private backup of both FastMCP state and `registration-limits.sqlite3`, and review the registration history; do not delete active client state to recover capacity.
 
 ## Publish one HTTPS origin
 

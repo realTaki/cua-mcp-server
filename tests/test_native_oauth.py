@@ -1,4 +1,5 @@
 """Portable local contract: real FastMCP HTTP handlers, synthetic upstream GitHub."""
+import asyncio
 import base64
 from contextlib import AsyncExitStack
 from functools import wraps
@@ -166,9 +167,11 @@ class RegistrationMatrix(unittest.IsolatedAsyncioTestCase):
     async def test_six_google_callback_classes_and_one_mixed_registration(self):
         from key_value.aio.stores.memory import MemoryStore
 
+        td = self.enterContext(tempfile.TemporaryDirectory())
         provider=Provider(owner_id="42",cimd_hosts=[],client_id="fixture",
             client_secret="synthetic-unconnected-provider",base_url=ORIGIN,
-            allowed_client_redirect_uris=[GOOGLE+"/r/*",GOOGLE+"/a/*"],client_storage=MemoryStore())
+            allowed_client_redirect_uris=[GOOGLE+"/r/*",GOOGLE+"/a/*"],client_storage=MemoryStore(),
+            registration_limit_path=Path(td)/"registration-limits.sqlite3")
         app=FastMCP("fixture",auth=provider).http_app(path="/mcp",stateless_http=True)
         async with app.router.lifespan_context(app), httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=app),base_url=ORIGIN) as client:
@@ -187,11 +190,13 @@ class RegistrationMatrix(unittest.IsolatedAsyncioTestCase):
         from mcp.shared.auth import InvalidRedirectUriError
         from pydantic import AnyUrl
 
+        td = self.enterContext(tempfile.TemporaryDirectory())
         patterns=sorted(native["GEMINI_CALLBACK_PATTERNS"])
         self.assertEqual(len(patterns),6)
         provider=Provider(owner_id="42",cimd_hosts=[],client_id="fixture",
             client_secret="synthetic-unconnected-provider",base_url=ORIGIN,client_storage=MemoryStore(),
-            allowed_client_redirect_uris=native["_redirect_policy"](patterns))
+            allowed_client_redirect_uris=native["_redirect_policy"](patterns),
+            registration_limit_path=Path(td)/"registration-limits.sqlite3")
         app=FastMCP("fixture",auth=provider).http_app(path="/mcp",stateless_http=True)
         async with app.router.lifespan_context(app), httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=app),base_url=ORIGIN) as client:
@@ -212,3 +217,73 @@ class RegistrationMatrix(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((rejected.status_code,rejected.json().get("error")),(400,"invalid_redirect_uri"))
             for bad in ["https://*.googleusercontent.com/r/*","https://oauth-redirect-test.googleusercontent.com/*"]:
                 with self.assertRaises(ValueError): native["_redirect_policy"]([bad])
+
+
+class RegistrationLimits(unittest.IsolatedAsyncioTestCase):
+    def provider(self, store, path, **limits):
+        return Provider(owner_id="42", cimd_hosts=[], client_id="fixture",
+            client_secret="synthetic-unconnected-provider", base_url=ORIGIN,
+            client_storage=store, registration_limit_path=path, registration_limits=limits)
+
+    @staticmethod
+    def client(client_id, *, name="fixture"):
+        from mcp.shared.auth import OAuthClientInformationFull
+        return OAuthClientInformationFull(client_id=client_id, client_name=name,
+            redirect_uris=["http://localhost:9999/callback"], scope="read:user")
+
+    async def test_concurrent_total_cap_survives_restart_without_hiding_existing_client(self):
+        from key_value.aio.stores.memory import MemoryStore
+        from mcp.server.auth.provider import RegistrationError
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "registration-limits.sqlite3"
+            store = MemoryStore()
+            limits = {"max_clients": 1}
+            provider = self.provider(store, path, **limits)
+            clients = [self.client("client-one"), self.client("client-two")]
+            results = await asyncio.gather(
+                *(provider.register_client(client) for client in clients), return_exceptions=True)
+            self.assertEqual(sum(result is None for result in results), 1)
+            rejection = next(result for result in results if result is not None)
+            self.assertIsInstance(rejection, RegistrationError)
+            self.assertEqual(rejection.error, "invalid_client_metadata")
+            saved = [client.client_id for client in clients
+                     if await provider.get_client(client.client_id) is not None]
+            self.assertEqual(len(saved), 1)
+
+            restarted = self.provider(store, path, **limits)
+            self.assertIsNotNone(await restarted.get_client(saved[0]))
+            with self.assertRaises(RegistrationError):
+                await restarted.register_client(self.client("client-after-restart"))
+            self.assertIsNone(await restarted.get_client("client-after-restart"))
+
+    async def test_rate_and_metadata_byte_limits_reject_before_client_storage(self):
+        from key_value.aio.stores.memory import MemoryStore
+        from mcp.server.auth.provider import RegistrationError
+
+        with tempfile.TemporaryDirectory() as td:
+            rate_store = MemoryStore()
+            rate = self.provider(rate_store, Path(td) / "rate.sqlite3",
+                                 max_clients=5, max_registrations_per_window=1, window_seconds=3600)
+            await rate.register_client(self.client("rate-one"))
+            with self.assertRaises(RegistrationError) as rejection:
+                await rate.register_client(self.client("rate-two"))
+            self.assertIn("rate limit", rejection.exception.error_description)
+            self.assertIsNone(await rate.get_client("rate-two"))
+
+            size_store = MemoryStore()
+            size = self.provider(size_store, Path(td) / "size.sqlite3",
+                                 max_clients=5, max_metadata_bytes=16 * 1024)
+            with self.assertRaises(RegistrationError) as rejection:
+                await size.register_client(self.client("oversized", name="x" * (17 * 1024)))
+            self.assertIn("storage limit", rejection.exception.error_description)
+            self.assertIsNone(await size.get_client("oversized"))
+
+    def test_registration_limit_configuration_is_bounded(self):
+        defaults = native["_registration_limits"](None)
+        self.assertEqual(defaults["max_clients"], 512)
+        self.assertEqual(defaults["max_metadata_bytes"], 4 * 1024 * 1024)
+        for value in ({"unknown": 1}, {"max_clients": True}, {"max_clients": 4097},
+                      {"max_metadata_bytes": 16 * 1024 * 1024 + 1}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                native["_registration_limits"](value)
