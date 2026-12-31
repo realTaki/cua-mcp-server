@@ -1,4 +1,4 @@
-"""Native GitHub DCR across three fresh interpreters; no account or network required."""
+"""Native GitHub DCR across fresh interpreters; no account or network required."""
 import asyncio
 import os
 from pathlib import Path
@@ -12,6 +12,7 @@ import unittest
 
 async def worker(phase):
     from fastmcp import settings
+    from mcp.server.auth.provider import RegistrationError
     from mcp.shared.auth import OAuthClientInformationFull
 
     provider_class = runpy.run_path(
@@ -25,6 +26,7 @@ async def worker(phase):
         base_url="https://mcp.example.invalid",
         cache_ttl_seconds=None,
         fastmcp_access_token_expiry_seconds=2592000,
+        registration_limits={"max_clients": 1},
     )
     case = unittest.TestCase()
     redirect = "http://localhost:9999/callback"
@@ -41,14 +43,20 @@ async def worker(phase):
             case.assertEqual(saved.client_id, "fixture-client")
             case.assertEqual(saved.scope, "read:user")
             case.assertEqual([str(uri) for uri in saved.redirect_uris], [redirect])
+            if phase == "limit":
+                with case.assertRaises(RegistrationError):
+                    await provider.register_client(OAuthClientInformationFull(
+                        client_id="excess-client", redirect_uris=[redirect], scope="read:user",
+                    ))
+                case.assertIsNone(await provider.get_client("excess-client"))
 
 
 class RestartContract(unittest.TestCase):
-    def test_three_fresh_processes(self):
+    def test_fresh_process_persistence_and_limit(self):
         with tempfile.TemporaryDirectory(prefix="fastmcp-fixture-") as td:
             env = {"PATH": os.defpath, "FASTMCP_HOME": td,
                    "FIXTURE_CLIENT_SECRET": secrets.token_urlsafe(48)}
-            for phase in ("write", "restart", "rotated"):
+            for phase in ("write", "restart", "limit", "rotated"):
                 with self.subTest(phase=phase):
                     if phase == "rotated":
                         env["FIXTURE_CLIENT_SECRET"] = secrets.token_urlsafe(48)
