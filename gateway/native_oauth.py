@@ -2,16 +2,15 @@
 import json
 import os
 import re
-import sqlite3
+from runpy import run_path
 import stat
-import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastmcp import settings
 from fastmcp.server.auth.providers.github import GitHubProvider
 from fastmcp.server.auth.redirect_validation import validate_redirect_uri
-from mcp.server.auth.provider import RegistrationError, TokenError
+from mcp.server.auth.provider import AuthorizeError, RegistrationError, TokenError
 from mcp.server.auth.settings import RevocationOptions
 
 
@@ -22,119 +21,13 @@ GEMINI_CALLBACK_PATTERNS = frozenset(
     for env in ("", "-sandbox", "-test") for path in ("r", "a")
 )
 
-_REGISTRATION_LIMIT_DEFAULTS = {
-    "max_clients": 512,
-    "max_metadata_bytes": 4 * 1024 * 1024,
-    "max_registrations_per_window": 20,
-    "window_seconds": 60,
-}
-_REGISTRATION_LIMIT_BOUNDS = {
-    "max_clients": (1, 4096),
-    "max_metadata_bytes": (16 * 1024, 16 * 1024 * 1024),
-    "max_registrations_per_window": (1, 1000),
-    "window_seconds": (1, 3600),
-}
-
-
-def _registration_limits(value):
-    if value is None:
-        value = {}
-    if not isinstance(value, dict) or set(value) - set(_REGISTRATION_LIMIT_DEFAULTS):
-        raise ValueError("Invalid registration_limits configuration")
-    result = {**_REGISTRATION_LIMIT_DEFAULTS, **value}
-    for key, item in result.items():
-        low, high = _REGISTRATION_LIMIT_BOUNDS[key]
-        if type(item) is not int or not low <= item <= high:
-            raise ValueError(f"Invalid registration limit: {key}")
-    return result
-
-
-def _registration_metadata_size(client_info):
-    try:
-        encoded = client_info.model_dump_json(exclude_none=True).encode("utf-8")
-    except (AttributeError, TypeError, ValueError):
-        raise RegistrationError("invalid_client_metadata", "Client metadata is not serializable.") from None
-    if not encoded:
-        raise RegistrationError("invalid_client_metadata", "Client metadata is empty.")
-    return len(encoded)
-
-
-class _RegistrationQuota:
-    """A fixed-size, durable admission ledger for new DCR records."""
-    def __init__(self, path, limits):
-        self._path = Path(path)
-        self._limits = _registration_limits(limits)
-        if not self._path.is_absolute():
-            raise ValueError("Registration limit state must use an absolute path")
-        fd = os.open(self._path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        try:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
-                raise ValueError("Registration limit state must be an owner-only regular file")
-        finally:
-            os.close(fd)
-        with self._connect() as db:
-            db.execute("PRAGMA journal_mode = DELETE")
-            db.execute("""CREATE TABLE IF NOT EXISTS registration_quota (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                accepted_count INTEGER NOT NULL CHECK (accepted_count >= 0),
-                accepted_bytes INTEGER NOT NULL CHECK (accepted_bytes >= 0),
-                window_started INTEGER NOT NULL CHECK (window_started >= 0),
-                window_count INTEGER NOT NULL CHECK (window_count >= 0)
-            )""")
-            db.execute("""INSERT OR IGNORE INTO registration_quota
-                (id, accepted_count, accepted_bytes, window_started, window_count)
-                VALUES (1, 0, 0, 0, 0)""")
-
-    def _connect(self):
-        db = sqlite3.connect(self._path, timeout=5, isolation_level=None)
-        db.execute("PRAGMA busy_timeout = 5000")
-        return db
-
-    def reserve(self, metadata_bytes):
-        now = int(time.time())
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                row = db.execute("""SELECT accepted_count, accepted_bytes,
-                    window_started, window_count FROM registration_quota WHERE id = 1""").fetchone()
-                if row is None:
-                    raise RuntimeError("Registration limit state is missing")
-                count, total_bytes, window_started, window_count = row
-                window_seconds = self._limits["window_seconds"]
-                if now < window_started or now - window_started >= window_seconds:
-                    window_started, window_count = now, 0
-                if window_count >= self._limits["max_registrations_per_window"]:
-                    raise RegistrationError(
-                        "invalid_client_metadata", "Registration rate limit exceeded; retry later."
-                    )
-                if (count >= self._limits["max_clients"] or
-                        metadata_bytes > self._limits["max_metadata_bytes"] - total_bytes):
-                    raise RegistrationError(
-                        "invalid_client_metadata", "Registration storage limit reached; contact the operator."
-                    )
-                db.execute("""UPDATE registration_quota SET accepted_count = ?, accepted_bytes = ?,
-                    window_started = ?, window_count = ? WHERE id = 1""",
-                    (count + 1, total_bytes + metadata_bytes, window_started, window_count + 1))
-                db.commit()
-            except BaseException:
-                db.rollback()
-                raise
-
-    def release(self, metadata_bytes):
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                changed = db.execute("""UPDATE registration_quota
-                    SET accepted_count = accepted_count - 1, accepted_bytes = accepted_bytes - ?
-                    WHERE id = 1 AND accepted_count > 0 AND accepted_bytes >= ?""",
-                    (metadata_bytes, metadata_bytes))
-                if changed.rowcount != 1:
-                    raise RuntimeError("Registration limit reservation is inconsistent")
-                db.commit()
-            except BaseException:
-                db.rollback()
-                raise
+_admission = run_path(str(Path(__file__).resolve().with_name("registration_admission.py")))
+_registration_limits = _admission["limits"]
+_RegistrationQuota = _admission["RegistrationQuota"]
+_RegistrationAdmissionMiddleware = _admission["RegistrationAdmissionMiddleware"]
+_quota_error = _admission["unavailable"]
+_QuotaError = _admission["QuotaError"]
+_digest = _admission["digest"]
 
 
 def _private(path):
@@ -158,9 +51,11 @@ def _dir(path):
 
 
 class OwnerGitHubProvider(GitHubProvider):
+    registration_admission_middleware = _RegistrationAdmissionMiddleware
     """Let the upstream provider authenticate; authorize only the configured GitHub ID."""
     def __init__(self, *, owner_id, cimd_hosts, registration_observer=None,
-                 registration_limits=None, registration_limit_path=None, **kwargs):
+                 registration_limits=None, registration_limit_path=None,
+                 registration_continuity=None, **kwargs):
         if not isinstance(owner_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", owner_id):
             raise ValueError("A numeric GitHub owner ID is required")
         if (not isinstance(cimd_hosts, list) or
@@ -170,9 +65,12 @@ class OwnerGitHubProvider(GitHubProvider):
         self._registration_observer = registration_observer
         self._owner_id = owner_id
         super().__init__(**kwargs)
+        if self._default_file_store is None:
+            raise ValueError("Registration admission requires the pinned native FileTreeStore")
+        inventory = _admission["ClientInventory"](Path(str(self._default_file_store._data_directory)))
         self._registration_quota = _RegistrationQuota(
             registration_limit_path or settings.home / "registration-limits.sqlite3",
-            registration_limits,
+            registration_limits, inventory, registration_continuity,
         )
         # GitHub has no RFC 7009 URL. Enable FastMCP's native downstream
         # JTI/grant revocation handler, without attempting upstream revocation.
@@ -185,6 +83,12 @@ class OwnerGitHubProvider(GitHubProvider):
                 return None
         result = await super().get_client(client_id)
         if result is not None and result.cimd_document is None:
+            # Protect tracked registrations before returning them to an OAuth
+            # flow. Grandfathered and already-protected clients bypass this DB.
+            try:
+                await self._protect_registration(client_id)
+            except _QuotaError:
+                return None
             # FastMCP ordinarily applies all configured patterns to every DCR
             # client at /authorize. Intersect with THIS registration instead.
             result.allowed_redirect_uri_patterns = [
@@ -193,23 +97,52 @@ class OwnerGitHubProvider(GitHubProvider):
             ]
         return result
 
+    async def _protect_registration(self, client_id):
+        if client_id is None:
+            return
+        key = _digest(client_id.encode())
+        quota = self._registration_quota
+        if key in quota.unprotected:
+            await quota.call(quota.protect, key)
+            quota.unprotected.discard(key)
+
     async def register_client(self, client_info):
-        if self._registration_observer is not None:
-            self._registration_observer(client_info)
-        reserved_bytes = None
+        quota = self._registration_quota
+        reserved = None
         try:
+            if not _admission["_attempted"].get():
+                await quota.call(quota.attempt)
+            if self._registration_observer is not None:
+                self._registration_observer(client_info)
             if not client_info.redirect_uris or not all(_concrete(uri) for uri in client_info.redirect_uris):
                 raise RegistrationError("invalid_redirect_uri", "Register a concrete callback URI.")
-            metadata_bytes = _registration_metadata_size(client_info)
-            self._registration_quota.reserve(metadata_bytes)
-            reserved_bytes = metadata_bytes
+            if client_info.client_id is None:
+                raise RegistrationError("invalid_client_metadata", "Client ID is required.")
+            key = _digest(client_info.client_id.encode())
+            budget = _admission["metadata_budget"](client_info, self._allowed_client_redirect_uris)
+            await quota.call(quota.reserve, key, quota.inventory.file_key(client_info.client_id), budget)
+            reserved = key
+            quota.unprotected.add(key)
             await super().register_client(client_info)
-        except RegistrationError as error:
-            if reserved_bytes is not None:
-                self._registration_quota.release(reserved_bytes)
+            await quota.call(quota.complete, key)
+        except (RegistrationError, _QuotaError) as error:
+            if reserved is not None:
+                # The release routine never removes a persisted record.
+                try:
+                    await quota.call(quota.release, reserved)
+                    quota.unprotected.discard(reserved)
+                except _QuotaError:
+                    pass  # uncertain reservation is retained conservatively
+            if isinstance(error, _QuotaError):
+                error = RegistrationError(error.error, error.error_description)
             if self._registration_observer is not None:
                 self._registration_observer(client_info, rejection=error)
-            raise
+            raise error from None
+        except Exception:
+            # The store may have committed before failing; keep the reservation
+            # until actual retained metadata is reconciled at a safe restart.
+            e = _quota_error()
+            raise RegistrationError(e.error, e.error_description) from None
         if self._registration_observer is not None:
             self._registration_observer(client_info, registered=True)
 
@@ -217,7 +150,18 @@ class OwnerGitHubProvider(GitHubProvider):
         return bool(token and token.subject == self._owner_id and
                     token.claims.get("sub") == self._owner_id)
 
+    async def authorize(self, client, params):
+        try:
+            await self._protect_registration(client.client_id)
+        except _QuotaError:
+            raise AuthorizeError("temporarily_unavailable", "Registration temporarily unavailable.") from None
+        return await super().authorize(client, params)
+
     async def exchange_authorization_code(self, client, authorization_code):
+        try:
+            await self._protect_registration(client.client_id)
+        except _QuotaError:
+            raise TokenError("invalid_grant", "Registration temporarily unavailable.") from None
         # Check before OAuthProxy persists the long-lived upstream credential.
         # Framework validates client, redirect URI and S256 before this method.
         state = await self._code_store.get(key=authorization_code.code)
@@ -225,6 +169,13 @@ class OwnerGitHubProvider(GitHubProvider):
             raise TokenError("invalid_grant", "Invalid authorization code.")
         await self._extract_upstream_claims(state.idp_tokens)
         return await super().exchange_authorization_code(client, authorization_code)
+
+    async def exchange_refresh_token(self, client, refresh_token, scopes):
+        try:
+            await self._protect_registration(client.client_id)
+        except _QuotaError:
+            raise TokenError("invalid_grant", "Registration temporarily unavailable.") from None
+        return await super().exchange_refresh_token(client, refresh_token, scopes)
 
     async def _extract_upstream_claims(self, idp_tokens):
         # Documented OAuthProxy hook. A foreign user must not receive a usable grant.
@@ -283,6 +234,7 @@ def create_native_auth(*, registration_observer=None):
         registration_observer=registration_observer,
         registration_limits=cfg.get("registration_limits"),
         registration_limit_path=state / "registration-limits.sqlite3",
+        registration_continuity=_admission["guarded_start_identity"](),
         owner_id=cfg["github_owner_id"], cimd_hosts=cfg["cimd_hosts"], client_id=cfg["github_client_id"], client_secret=secret,
         base_url=public, issuer_url=public, resource_base_url=public,
         required_scopes=["read:user"], allowed_client_redirect_uris=redirects,

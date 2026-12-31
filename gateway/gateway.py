@@ -279,6 +279,8 @@ AUDIT = run_path(str(Path(__file__).resolve().with_name("access_audit.py")))
 class HTTPGateway(FastMCP):
     def http_app(self, *args, **kwargs):
         app = super().http_app(*args, **kwargs)
+        if self.auth is not None:
+            app.add_middleware(self.auth.registration_admission_middleware, provider=self.auth)
         # Observe responses from host, size and OAuth guards too.
         app.add_middleware(AUDIT["AccessAudit"])
         return app
